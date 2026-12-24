@@ -1,0 +1,632 @@
+/// A flat taskbar for the top of the primary screen, where each app is a small creature.
+namespace bar
+
+const TITLE: str = "Blood Bar"
+const POPUP_TITLE: str = "Blood Bar Popup"
+const IDLE_MS: i64 = 250
+const BUSY_MS: i64 = 50
+/// How long the pointer rests on a button before its preview opens, and is away before it closes.
+const HOVER_TICKS: u64 = 7
+const AWAY_TICKS: u64 = 6
+const STATUS_MS: i64 = 2000
+const BLINK_EVERY_MS: i64 = 4600
+const BLINK_TICKS: u64 = 3
+/// How long the bar keeps up with the pointer after it stops.
+const LOOK_TICKS: u64 = 10
+
+const VK_TAB: u32 = 0x09
+const KEY_A: u32 = 0x41
+const KEY_D: u32 = 0x44
+const KEY_N: u32 = 0x4E
+const KEY_S: u32 = 0x53
+const KEY_X: u32 = 0x58
+
+@derive(Copy, Eq) enum Pane { Bar, Popup }
+
+/// What the popup shows. `u64` is a position in `State.apps`, or a tray icon's key for `TrayTip`.
+/// `BarMenu` and `Prefs` hold their x position.
+@derive(Copy, Eq) enum Popup { None, Tip(u64), Preview(u64), Menu(u64), BarMenu(i64), Prefs(i64), TrayTip(u64) }
+
+/// What the pointer is over: a position in `State.apps`, or a tray icon's key.
+@derive(Copy, Eq) enum Spot { App(u64), Tray(u64) }
+
+@derive(Copy, Eq) enum Target { TaskManager, Settings, Icons }
+
+@derive(Copy, Eq) enum Msg {
+    Tick
+    /// Also holds the middle of the spot, in points from the bar's left edge.
+    Hover(Spot, i64), Unhover(Spot), Click(u64), New(u64), Admin(u64), Pin(u64), CloseAll(u64)
+    OpenMenu(u64), OpenBarMenu(i64), Dismiss
+    Pick(u64), Close(u64)
+    Drag(u64, i64), Drop, DragCancel
+    /// Win plus this key, or Win alone for 0.
+    Key(u32)
+    /// Button 0 is left, 1 right, 2 middle.
+    TrayClick(u64, u32), HiddenIcons
+    Volume(i32), Mute
+    OpenPrefs
+    Slide(Size, i64), SlideEnd(Size, i64)
+    /// Steps up, or down if negative.
+    Nudge(Size, i64)
+    Flip(Toggle), ResetPrefs
+    Open(Target), Reload, Quit
+}
+
+/// The app a window belongs to. It's asked for again a few times, because a Store app's window
+/// exists before its identity does.
+struct Known { hwnd: u64, id: str, exe: str, age: u64 = 0 }
+
+struct State {
+    apps: Vec<App> = []
+    tray: Vec<TrayIcon> = []
+    prefs: Prefs = Prefs {}
+    /// The preferences last saved, whose height is the space reserved on screen.
+    saved: Prefs = Prefs {}
+    /// A slider is being dragged.
+    sliding: bool = false
+    /// Pictures no longer drawn, to be freed.
+    unused: Vec<ui.ImageId> = []
+    known: Vec<Known> = []
+    active: u64 = 0
+    active_app: Option<u64> = .None
+    active_title: str = ""
+    clock: str = ""
+    status: Status = Status {}
+    volume_ticks: u64 = 0
+    scale: f32 = 1.0
+    left: f32 = 0.0
+    width: f32 = 0.0
+    top: f32 = 0.0
+    hidden: bool = false
+    /// Settings and custom icons live here.
+    dir: str = ""
+    login: bool = false
+
+    popup: Popup = .None
+    /// The app the popup belongs to, because positions shift as apps come and go.
+    popup_id: str = ""
+    /// Opened by a click, so it stays until dismissed.
+    popup_stays: bool = false
+    /// Changes whenever the popup's content does.
+    popup_rev: u64 = 0
+    /// A tray icon's tooltip, and where it points.
+    tip: str = ""
+    tip_x: i64 = 0
+    hover: Option<Spot> = .None
+    hover_x: i64 = 0
+    /// Set once the pointer has used this button, so its preview doesn't open again.
+    hover_done: bool = false
+    hover_ticks: u64 = 0
+    away_ticks: u64 = 0
+    drag: Option<(u64, i64)> = .None
+    /// Moves progress bars of unknown length.
+    pulse: u64 = 0
+    /// Where the pointer was, for the creature that watches it.
+    cursor: Cursor = Cursor {}
+    look_ticks: u64 = 0
+    blink_ticks: u64 = 0
+    since_blink: i64 = 0
+    /// Windows' animation setting. Without it, creatures still sleep and wake, but don't move.
+    lively: bool = true
+    since_scan: i64 = 0
+    since_status: i64 = 0
+    bar_hwnd: u64 = 0
+    popup_hwnd: u64 = 0
+}
+
+fn busy(s: State) -> bool {
+    !(s.popup is .None) || s.hover is .Some(_) || s.volume_ticks > 0 || s.look_ticks > 0 || s.blink_ticks > 0
+}
+
+fn show(mut s: State, popup: Popup, stays: bool) {
+    s.popup = popup
+    s.popup_stays = stays
+    s.sliding = false
+    s.popup_rev += 1
+    s.away_ticks = 0
+    s.popup_id = match popup {
+        .Tip(i) | .Preview(i) | .Menu(i) => s.apps[i].id.clone()
+        _ => ""
+    }
+}
+
+fn hide(mut s: State) { if !(s.popup is .None) { show(mut s, .None, false) } }
+
+/// Points an open popup at its app's new position, or closes it if the app is gone.
+fn follow(mut s: State) {
+    if s.popup_id.is_empty() { return }
+    let at = find_app(s.apps, s.popup_id)
+    let next = match (s.popup, at) {
+        (.Tip(_), .Some(i)) => Popup.Tip(i)
+        (.Preview(_), .Some(i)) => if s.apps[i].tasks.is_empty() { Popup.None } else { Popup.Preview(i) }
+        (.Menu(_), .Some(i)) => Popup.Menu(i)
+        _ => Popup.None
+    }
+    if next is .None { hide(mut s) } else { s.popup = next }
+}
+
+fn identify(mut known: Vec<Known>, hwnd: u64) -> u64 needs { Native } {
+    for i in 0..known.len() {
+        if known[i].hwnd == hwnd {
+            known[i].age += 1
+            if known[i].age == 2 || known[i].age == 8 {
+                known[i].id = app_id_of(hwnd)
+                known[i].exe = app_exe_of(hwnd)
+            }
+            return i
+        }
+    }
+    known.push(Known { hwnd, id: app_id_of(hwnd), exe: app_exe_of(hwnd) })
+    known.len() - 1
+}
+
+/// Reads the open windows, the active one, the work area and the clock.
+fn scan(mut s: State) needs { Win, Native } {
+    let found: Vec<Found> = []
+    let hwnd = Win.top_window(0)
+    for _ in 0..4096u64 {
+        if hwnd == 0 { break }
+        if is_app_window(hwnd) {
+            let title = title_of(hwnd)
+            if !title.is_empty() {
+                let k = identify(mut s.known, hwnd)
+                found.push(Found { hwnd, title: move title, id: s.known[k].id.clone(), exe: s.known[k].exe.clone() })
+            }
+        }
+        hwnd = Win.get_window(hwnd, GW_HWNDNEXT)
+    }
+    s.known.retain { k =>
+        let open = false
+        for f in found { if f.hwnd == k.hwnd { open = true } }
+        open
+    }
+    let before: u64 = if s.popup is .Preview(i) { s.apps[i].tasks.len() } else { 0 }
+    let order = order_of(s.apps)
+    for id in sync(mut s.apps, found) { s.unused.push(id) }
+    // Positions now mean different apps.
+    if order != order_of(s.apps) {
+        s.drag = .None
+        if s.hover is .Some(.App(_)) { s.hover = .None }
+    }
+    scan_tray(mut s)
+    for i in 0..s.apps.len() {
+        if s.apps[i].name.is_empty() {
+            let name = app_name_of(s.apps[i].id, s.apps[i].exe)
+            s.apps[i].name = if name.is_empty() { s.apps[i].id.clone() } else { move name }
+        }
+    }
+    follow(mut s)
+    if s.popup is .Preview(i) && s.apps[i].tasks.len() != before { s.popup_rev += 1 }
+
+    s.active = Win.foreground()
+    // Windows can leave a window that was just minimized in front.
+    if Win.is_iconic(s.active) != 0 { s.active = 0 }
+    s.active_app = app_of(s.apps, s.active)
+    s.active_title = if s.active_app is .Some(_) { title_of(s.active) } else { "" }
+    loop {
+        let flashed = Native.take_flash()
+        if flashed == 0 { break }
+        if app_of(s.apps, flashed) is .Some(i) { s.apps[i].flash = true }
+    }
+    if s.active_app is .Some(i) { s.apps[i].flash = false }
+
+    s.hidden = is_fullscreen(s.active)
+    if s.hidden { hide(mut s) }
+    let work = work_area()
+    s.left = work.left.to_f32() / s.scale
+    s.width = (work.right - work.left).to_f32() / s.scale
+    let t = SystemTime {}
+    Win.local_time(mut t)
+    s.clock = "${t.year}-${two(t.month)}-${two(t.day)}  ${two(t.hour)}:${two(t.minute)}"
+}
+
+/// Reads tray icons, badges and progress.
+fn scan_tray(mut s: State) needs { Native } {
+    s.pulse += 1
+    let pairs = std.Vec.filled<u64>(128, 0)
+    let count = Native.tray_list(mut pairs)
+    for id in sync_tray(mut s.tray, pairs, count) { s.unused.push(id) }
+    if s.popup is .TrayTip(key) {
+        let tip = tray_tip_of(key)
+        if !has_key(s.tray, key) || tip.is_empty() { hide(mut s) } else { s.tip = move tip }
+    }
+    for i in 0..s.apps.len() {
+        let progress = Button {}
+        s.apps[i].badge_from = 0
+        s.apps[i].badge_rev = 0
+        for t in s.apps[i].tasks {
+            let b = button_of(t.hwnd)
+            progress = worse(progress, b)
+            if b.badge != 0 { s.apps[i].badge_from = t.hwnd; s.apps[i].badge_rev = b.badge }
+        }
+        s.apps[i].progress = progress
+    }
+}
+
+fn tick(mut s: State) needs { Win, Native } {
+    let step = if busy(s) { BUSY_MS } else { IDLE_MS }
+    s.since_scan += step
+    s.since_status += step
+    if s.volume_ticks > 0 { s.volume_ticks -= 1 }
+    if s.since_scan >= IDLE_MS { s.since_scan = 0; scan(mut s) }
+    if s.since_status >= STATUS_MS { s.since_status = 0; Native.status(mut s.status); s.lively = animations_on() }
+    move_eyes(mut s, step)
+    if !(s.popup is .None) || s.hover is .Some(_) { watch_pointer(mut s) }
+}
+
+/// Follows the pointer and times the blinks of the creature in use.
+fn move_eyes(mut s: State, step: i64) needs { Win } {
+    if s.look_ticks > 0 { s.look_ticks -= 1 }
+    if s.blink_ticks > 0 { s.blink_ticks -= 1 }
+    if !s.lively || !s.prefs.motion || s.hidden || !has_creature(s, s.active_app) { return }
+    let at = Cursor {}
+    if Win.cursor(mut at) != 0 && at != s.cursor { s.cursor = at; s.look_ticks = LOOK_TICKS }
+    s.since_blink += step
+    if s.since_blink >= BLINK_EVERY_MS { s.since_blink = 0; s.blink_ticks = BLINK_TICKS }
+}
+
+fn has_creature(s: State, app: Option<u64>) -> bool { app is .Some(i) && s.apps[i].creature is .Some(_) }
+
+/// How an app's creature should look now: awake while in use, pointed at or wanting attention.
+fn face_of(s: State, i: u64) -> Face {
+    let on = s.active_app is .Some(k) && k == i
+    let pointed = s.hover is .Some(h) && h == Spot.App(i)
+    let calls = s.apps[i].flash || (s.prefs.unread && s.apps[i].badge_rev != 0)
+    let grey = !s.prefs.color
+    if !on && !pointed && !calls { return Face { grey } }
+    let (x, y): (i32, i32) = if s.lively && s.prefs.motion { gaze(cell_center(s, i), s.top + bar_h(s.prefs) / 2.0, s.cursor.x.to_f32() / s.scale, s.cursor.y.to_f32() / s.scale) } else { (0, 0) }
+    Face { mood: if on && s.blink_ticks > 0 { .Blink } else { .Awake }, active: on, grey, x, y }
+}
+
+/// Opens previews on hover, and closes the popup when the pointer leaves or clicks elsewhere.
+fn watch_pointer(mut s: State) needs { Native } {
+    let at = Native.pointer(s.bar_hwnd, s.popup_hwnd)
+    // A slider can be dragged past the edge of the panel.
+    let closes = if s.sliding { PRESSED_ESC } else { PRESSED_ELSEWHERE | PRESSED_ESC }
+    if at & closes != 0 { hide(mut s); s.hover_done = true }
+    if at & OVER_BAR == 0 { leave_tray(s); s.hover = .None }
+
+    if s.hover is .Some(spot) && !s.hover_done && s.drag is .None && !s.popup_stays {
+        s.hover_ticks += 1
+        if s.hover_ticks >= HOVER_TICKS || !(s.popup is .None) { show_spot(mut s, spot) }
+    }
+    if !(s.popup is .None) && !s.popup_stays {
+        let near = at & OVER_POPUP != 0 || s.hover is .Some(_)
+        s.away_ticks = if near { 0 } else { s.away_ticks + 1 }
+        if s.away_ticks >= AWAY_TICKS { hide(mut s) }
+    }
+}
+
+fn show_spot(mut s: State, spot: Spot) needs { Native } {
+    let want: Popup = match spot {
+        .App(i) => if i >= s.apps.len() { .None } else if s.apps[i].tasks.is_empty() { .Tip(i) } else { .Preview(i) }
+        .Tray(key) => .TrayTip(key)
+    }
+    if s.popup == want { return }
+    if want is .TrayTip(key) {
+        s.tip = tray_tip_of(key)
+        s.tip_x = s.hover_x
+        if s.tip.is_empty() { hide(mut s); s.hover_done = true; return }
+    }
+    show(mut s, want, false)
+}
+
+/// Switches to a window, or minimizes it if it's already in front.
+fn pick(hwnd: u64, toggle: bool) needs { Win } {
+    let small = Win.is_iconic(hwnd) != 0
+    if toggle && !small && Win.foreground() == hwnd {
+        // Some apps, such as Teams, stay active when minimized, and typing would go nowhere.
+        let next = window_below(hwnd)
+        if next != 0 { let _ = Win.set_foreground(next) }
+        let _ = Win.show_async(hwnd, SW_MINIMIZE)
+        return
+    }
+    if small { let _ = Win.show_async(hwnd, SW_RESTORE) }
+    let _ = Win.set_foreground(hwnd)
+}
+
+fn start(a: App, admin: u32) needs { Native } {
+    Native.launch(std.bytes.of_str(a.id), std.bytes.of_str(a.exe), admin)
+}
+
+fn close(hwnd: u64) needs { Win } { let _ = Win.post(hwnd, WM_SYSCOMMAND, SC_CLOSE, 0) }
+
+fn click(mut s: State, i: u64) needs { Win, Native } {
+    let open = s.popup is .Preview(k) && k == i && s.popup_stays
+    hide(mut s)
+    s.hover_done = true
+    let n = s.apps[i].tasks.len()
+    if n == 0 || Win.key_state(VK_SHIFT) < 0 { start(s.apps[i], 0) }
+    else if n == 1 { pick(s.apps[i].tasks[0].hwnd, true) }
+    else if !open { show(mut s, .Preview(i), true) }
+}
+
+/// Saves changed preferences and reserves the new height. Waits for a slider to be let go, because
+/// every maximized window moves when the height does.
+fn settle(mut s: State) needs { Win, std.sys.Fs } {
+    if s.sliding || s.saved == s.prefs { return }
+    let old = s.saved
+    s.saved = s.prefs
+    save_settings(s)
+    if bar_h(old) != bar_h(s.prefs) { dock(mut s) }
+}
+
+fn pins_path(s: State) -> str { "${s.dir}\\pins.txt" }
+
+fn save_pins(s: State) needs { std.sys.Fs } {
+    std.sys.write_text(pins_path(s), pins_text(s.apps)) catch { std.sys.IoError { .. } => {} }
+}
+
+fn settings_path(s: State) -> str { "${s.dir}\\settings.txt" }
+
+fn save_settings(s: State) needs { std.sys.Fs } {
+    std.sys.write_text(settings_path(s), prefs_text(s.prefs)) catch { std.sys.IoError { .. } => {} }
+}
+
+/// Shows changed preferences on the bar right away.
+fn set_prefs(mut s: State, next: Prefs) {
+    let old = s.prefs
+    s.prefs = next
+    let grew = old.height != next.height
+    if grew || old.creatures != next.creatures { for i in 0..s.apps.len() { s.apps[i].icon_tried = false } }
+    if !grew { return }
+    for i in 0..s.tray.len() { s.tray[i].drawn = 0 }
+    // No picture has this number, so badges are drawn again.
+    for i in 0..s.apps.len() { if s.apps[i].badge_rev != 0 { s.apps[i].badge_drawn = -1 } }
+}
+
+/// Loads the saved pins. The first run copies them from the Windows taskbar.
+fn load(mut s: State) needs { std.sys.Fs, std.sys.Env, Native } {
+    s.dir = "${std.sys.Env.var("LOCALAPPDATA") ?? "."}\\BloodBar"
+    std.sys.Fs.make_dir_all("${s.dir}\\icons") catch { std.sys.IoError { .. } => {} }
+    s.prefs = parse_prefs(std.sys.Fs.read_text(settings_path(s)) ?? "")
+    s.saved = s.prefs
+    if std.sys.Fs.exists(pins_path(s)) ?? false {
+        s.apps = parse_pins(std.sys.Fs.read_text(pins_path(s)) ?? "")
+        return
+    }
+    let buf = std.Vec.filled<u8>(65536, 0)
+    let n = Native.windows_pins(mut buf)
+    s.apps = parse_pins(text_of(buf, n))
+    if !s.apps.is_empty() { save_pins(s) }
+}
+
+/// The next app that still needs an icon, as greyscale pixels. Apps with a creature don't, unless
+/// there's a custom icon for them.
+fn next_icon(mut s: State, size: u64) -> Option<(u64, Vec<u8>)> needs { Native, std.sys.Fs } {
+    for i in 0..s.apps.len() {
+        if s.apps[i].icon_tried || s.apps[i].name.is_empty() { continue }
+        s.apps[i].icon_tried = true
+        let path = "${s.dir}\\icons\\${s.apps[i].name}.png"
+        s.apps[i].face = .None
+        s.apps[i].creature = if !s.prefs.creatures || (std.sys.Fs.exists(path) ?? false) { .None } else { creature_of(s.apps[i].id, s.apps[i].exe) }
+        if s.apps[i].creature is .Some(_) { continue }
+        let px = std.Vec.filled<u8>(size * size * 4, 0)
+        let file = std.bytes.of_str(path)
+        let hwnd: u64 = if s.apps[i].tasks.is_empty() { 0 } else { s.apps[i].tasks[0].hwnd }
+        let ok = Native.icon(file, std.bytes.of_str(s.apps[i].id), std.bytes.of_str(s.apps[i].exe), hwnd, size.to_u32(), mut px)
+        if ok == 0 {
+            s.unused.push(s.apps[i].icon)
+            s.apps[i].icon = ui.ImageId.none()
+            continue
+        }
+        grey(mut px)
+        return .Some((i, move px))
+    }
+    .None
+}
+
+/// Draws the live window pictures over the open preview.
+fn place_thumbs(s: State) needs { Native } {
+    Native.thumbs_clear()
+    let .Preview(i) = s.popup else { return }
+    let (_, w, _) = popup_frame(s)
+    let n = s.apps[i].tasks.len()
+    let card_w = (w - POPUP_PAD) / n.to_f32() - POPUP_PAD
+    for k in 0..n {
+        let x = POPUP_PAD + k.to_f32() * (card_w + POPUP_PAD) + 6.0
+        let y = POPUP_PAD + CARD_TITLE_H
+        let _ = Native.thumb(s.popup_hwnd, s.apps[i].tasks[k].hwnd
+            (x * s.scale).to_i32(), (y * s.scale).to_i32()
+            ((card_w - 12.0) * s.scale).to_i32(), ((CARD_H - CARD_TITLE_H - 6.0) * s.scale).to_i32())
+    }
+}
+
+/// Tells the app whose tray icon the pointer was over that it has left.
+fn leave_tray(s: State) needs { Native } { if s.hover is .Some(.Tray(key)) { Native.tray_hover(key, 0) } }
+
+/// Uploads changed creatures, tray icons and badges, and frees pictures that are no longer drawn.
+fn refresh_pictures(mut s: State, mut w: ui.Window) -> bool needs { Native, ui.WindowHost } {
+    let changed = false
+    let large = (icon_w(s.prefs) * s.scale).to_u64()
+    for i in 0..s.apps.len() {
+        let .Some(c) = s.apps[i].creature else { continue }
+        let want = face_of(s, i)
+        if s.apps[i].face is .Some(f) && f == want { continue }
+        s.apps[i].face = .Some(want)
+        s.apps[i].icon = w.replace_image(s.apps[i].icon, draw_creature(c, want, large), large, large)
+        changed = true
+    }
+    let size = (tray_icon_w(s.prefs) * s.scale).to_u64()
+    for i in 0..s.tray.len() {
+        if s.tray[i].drawn == s.tray[i].rev { continue }
+        s.tray[i].drawn = s.tray[i].rev
+        let px = std.Vec.filled<u8>(size * size * 4, 0)
+        if Native.tray_icon(s.tray[i].key, size.to_u32(), mut px) == 0 { continue }
+        grey(mut px)
+        s.tray[i].icon = w.replace_image(s.tray[i].icon, px, size, size)
+        changed = true
+    }
+    let small = (badge_w(s.prefs) * s.scale).to_u64()
+    for i in 0..s.apps.len() {
+        if s.apps[i].badge_drawn == s.apps[i].badge_rev { continue }
+        s.apps[i].badge_drawn = s.apps[i].badge_rev
+        changed = true
+        let px = std.Vec.filled<u8>(small * small * 4, 0)
+        if s.apps[i].badge_rev == 0 || Native.badge(s.apps[i].badge_from, small.to_u32(), mut px) == 0 {
+            w.release_image(s.apps[i].badge)
+            s.apps[i].badge = ui.ImageId.none()
+            continue
+        }
+        grey(mut px)
+        s.apps[i].badge = w.replace_image(s.apps[i].badge, px, small, small)
+    }
+    for id in s.unused { w.release_image(id) }
+    s.unused = []
+    changed
+}
+
+fn update(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Win, Native, std.sys.Fs } {
+    match msg {
+        .Tick => tick(mut s)
+        .Hover(spot, x) => {
+            leave_tray(s)
+            s.hover = .Some(spot)
+            s.hover_x = x
+            s.hover_ticks = 0
+            s.hover_done = false
+            if spot is .Tray(key) {
+                let left = (s.left + x.to_f32() - tray_cell_w(s.prefs) / 2.0) * s.scale
+                Native.tray_place(key, left.to_i32(), (s.top * s.scale).to_i32(), (tray_cell_w(s.prefs) * s.scale).to_i32(), (bar_h(s.prefs) * s.scale).to_i32())
+                Native.tray_hover(key, 1)
+            }
+        }
+        .Unhover(spot) => if s.hover is .Some(h) && h == spot { leave_tray(s); s.hover = .None }
+        .Click(i) => { s.drag = .None; click(mut s, i); scan(mut s) }
+        .New(i) => { start(s.apps[i], 0); hide(mut s); s.hover_done = true }
+        .Admin(i) => { start(s.apps[i], 1); hide(mut s) }
+        .Pin(i) => {
+            s.apps[i].pinned = !s.apps[i].pinned
+            save_pins(s)
+            hide(mut s)
+            scan(mut s)
+        }
+        .CloseAll(i) => { for t in s.apps[i].tasks { close(t.hwnd) }; hide(mut s) }
+        .OpenMenu(i) => { show(mut s, .Menu(i), true); s.hover_done = true }
+        .OpenBarMenu(x) => show(mut s, .BarMenu(x), true)
+        .OpenPrefs => {
+            s.login = Native.login(0) != 0
+            show(mut s, .Prefs(if s.popup is .BarMenu(x) { x } else { 0 }), true)
+        }
+        .Slide(size, value) => {
+            s.sliding = true
+            set_prefs(mut s, resized(s.prefs, size, value))
+        }
+        .SlideEnd(size, value) => {
+            set_prefs(mut s, resized(s.prefs, size, value))
+            s.sliding = false
+        }
+        .Nudge(size, steps) => {
+            let (_, _, step) = limits(size)
+            set_prefs(mut s, resized(s.prefs, size, size_of(s.prefs, size) + steps * step))
+        }
+        .Flip(t) => {
+            if t == .Login { s.login = Native.login(if s.login { 2 } else { 1 }) != 0 }
+            else { set_prefs(mut s, with_toggle(s.prefs, t, !is_on(s.prefs, t))) }
+        }
+        .ResetPrefs => set_prefs(mut s, Prefs {})
+        .Dismiss => hide(mut s)
+        .Pick(h) => { hide(mut s); pick(h, false); scan(mut s) }
+        .Close(h) => close(h)
+        .Drag(i, slots) => { s.drag = .Some((i, slots)); hide(mut s); s.hover_done = true }
+        .Drop => {
+            if s.drag is .Some(d) {
+                move_app(mut s.apps, d.0, drop_index(d.0, d.1, s.apps.len()))
+                save_pins(s)
+            }
+            s.drag = .None
+        }
+        .DragCancel => s.drag = .None
+        .Key(vk) => { hide(mut s); Native.win_key(vk) }
+        .TrayClick(key, which) => { hide(mut s); s.hover_done = true; Native.tray_click(key, which) }
+        .HiddenIcons => { hide(mut s); Native.hidden_icons() }
+        .Volume(d) => { Native.volume(d, 0); Native.status(mut s.status); s.volume_ticks = 24 }
+        .Mute => { Native.volume(0, 1); Native.status(mut s.status); s.volume_ticks = 24 }
+        .Open(t) => {
+            hide(mut s)
+            Native.open(std.bytes.of_str(match t {
+                .TaskManager => "taskmgr.exe"
+                .Settings => "ms-settings:taskbar"
+                .Icons => "${s.dir}\\icons"
+            }))
+        }
+        .Reload => { hide(mut s); for i in 0..s.apps.len() { s.apps[i].icon_tried = false } }
+        .Quit => cmds.quit()
+    }
+}
+
+fn dock(mut s: State) needs { Win } {
+    s.top = reserve_top(s.bar_hwnd, (bar_h(s.prefs) * s.scale).to_i32()).to_f32() / s.scale
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env } {
+    provide { Win, Native, ui.WindowHost } {
+        if own_window(TITLE) != 0 { return 0 }
+        Native.init()
+        let s = State { scale: Win.system_dpi().to_f32() / 96.0 }
+        load(mut s)
+        scan(mut s)
+        Native.status(mut s.status)
+        let r = ui.app.Runner.open<Pane, Msg>()
+        defer r.close()
+        r.font(GLYPHS, "Segoe Fluent Icons")
+        let drawn_rev: u64 = 0
+        while r.next(mut s,
+            { s, mut sh =>
+                sh.window_with(.Bar, TITLE, ui.app.WindowSpec { kind: .FloatingPanel {
+                    size: ui.app.Size { w: s.width, h: bar_h(s.prefs) }
+                    origin: .Some(ui.app.Point { x: s.left, y: s.top })
+                    focus: .NoKey, close: .Close, visible: !s.hidden
+                } })
+                if !(s.popup is .None) {
+                    let (x, w, h) = popup_frame(s)
+                    sh.window_with(.Popup, POPUP_TITLE, ui.app.WindowSpec { kind: .FloatingPanel {
+                        size: ui.app.Size { w, h }
+                        origin: .Some(ui.app.Point { x, y: popup_top(s) })
+                        focus: .NoKey, close: .Close
+                    } })
+                }
+                sh.every("tick", std.time.millis(if busy(s) { BUSY_MS } else { IDLE_MS }), .Tick)
+            },
+            { pane, s, mut v => match pane { .Bar => draw_bar(s, mut v), .Popup => draw_popup(s, mut v) } },
+            { mut s, move msg, mut cmds => update(mut s, msg, mut cmds) }) {
+            if s.bar_hwnd == 0 {
+                s.bar_hwnd = own_window(TITLE)
+                if s.bar_hwnd != 0 {
+                    let _ = Native.attach(s.bar_hwnd, r.window_handle(.Bar), 1)
+                    dock(mut s)
+                    Native.tray_start()
+                }
+            }
+            if Native.take_flags() & FLAG_REDOCK != 0 {
+                release_edge(s.bar_hwnd)
+                dock(mut s)
+            }
+            settle(mut s)
+            let icon_px = (icon_w(s.prefs) * s.scale).to_u64()
+            while next_icon(mut s, icon_px) is .Some(got) {
+                let old = s.apps[got.0].icon
+                let id = ui.ImageId.none()
+                let _ = r.with_window(.Bar) { mut w => id = w.replace_image(old, got.1, icon_px, icon_px) }
+                s.apps[got.0].icon = id
+                r.invalidate(.Bar)
+            }
+            let changed = false
+            let _ = r.with_window(.Bar) { mut w => changed = refresh_pictures(mut s, mut w) }
+            if changed { r.invalidate(.Bar) }
+            if s.popup is .None { s.popup_hwnd = 0 }
+            else if s.popup_hwnd == 0 {
+                s.popup_hwnd = own_window(POPUP_TITLE)
+                if s.popup_hwnd != 0 { let _ = Native.attach(s.popup_hwnd, r.window_handle(.Popup), 0) }
+            }
+            if drawn_rev != s.popup_rev && (s.popup is .None || s.popup_hwnd != 0) {
+                drawn_rev = s.popup_rev
+                place_thumbs(s)
+            }
+        }
+        Native.thumbs_clear()
+        if s.bar_hwnd != 0 { release_edge(s.bar_hwnd) }
+        Native.tray_stop()
+        0
+    }
+}

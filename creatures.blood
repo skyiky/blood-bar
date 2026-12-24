@@ -1,0 +1,175 @@
+/// The creatures that stand in for app icons. Each one is what an app is for, not which app it is.
+/// They sleep until you use them.
+namespace bar
+
+@derive(Copy, Eq) enum Creature { Files, Browser, Code, Terminal, Notes, Chat, Mail, Sheet, Photos, Music, Agent, Settings }
+
+@derive(Copy, Eq) enum Mood { Asleep, Awake, Blink }
+
+/// Everything that decides how a creature looks. `x` and `y` are where it's looking, in steps of
+/// `GAZE_STEP`, so small pointer moves don't repaint it.
+@derive(Copy, Eq) struct Face { mood: Mood = .Asleep, active: bool = false, grey: bool = false, x: i32 = 0, y: i32 = 0 }
+
+const GAZE_STEP: f32 = 0.4
+const ACTIVE_BODY: u32 = 0xf0334d
+
+/// Parts of an app's ID or program path, in lower case, that give its purpose away.
+fn hints(c: Creature) -> Vec<str> {
+    match c {
+        .Files => ["microsoft.windows.explorer", "\\explorer.exe"]
+        .Browser => ["\\chrome.exe", "\\msedge.exe", "\\firefox.exe", "\\brave.exe", "\\opera.exe", "\\vivaldi.exe", "\\arc.exe"]
+        .Agent => ["opencode", "claude", "chatgpt", "microsoft.copilot"]
+        .Code => ["visualstudio", "\\code.exe", "\\devenv.exe", "\\cursor.exe", "\\zed.exe", "\\rider64.exe", "\\idea64.exe", "\\pycharm64.exe", "sublime"]
+        .Terminal => ["windowsterminal", "\\powershell.exe", "\\pwsh.exe", "\\cmd.exe", "\\conhost.exe", "alacritty", "wezterm"]
+        .Notes => ["notepad", "onenote", "winword", "obsidian", "notion", "acrobat"]
+        .Chat => ["teams", "slack", "discord", "whatsapp", "telegram", "\\signal.exe", "\\zoom.exe"]
+        .Mail => ["outlook", "\\olk.exe", "thunderbird"]
+        .Sheet => ["\\excel.exe", "office.excel"]
+        .Photos => ["windows.photos", "screensketch", "snippingtool", "microsoft.paint", "\\mspaint.exe"]
+        .Music => ["spotify", "zunemusic", "itunes", "applemusic"]
+        .Settings => ["immersivecontrolpanel", "systemsettings"]
+    }
+}
+
+/// The creature for an app, or none if its purpose isn't known.
+fn creature_of(id: str, exe: str) -> Option<Creature> {
+    // Only the last part of a path, because folder names say little about the app.
+    let ids = id.split("\\")
+    let files = exe.split("\\")
+    let text = std.text.ascii_lower_str("\\${ids[ids.len() - 1]} \\${files[files.len() - 1]}")
+    // A site installed as an app runs in the browser's program, but isn't the browser.
+    let site = text.contains("_crx_") || text.contains("_pwa_")
+    let all: Vec<Creature> = [.Files, .Browser, .Agent, .Code, .Terminal, .Notes, .Chat, .Mail, .Sheet, .Photos, .Music, .Settings]
+    for c in all {
+        if site && c == .Browser { continue }
+        for h in hints(c) { if text.contains(h) { return .Some(c) } }
+    }
+    .None
+}
+
+/// Body and second tone. Apps of the same kind share a color.
+fn colors(c: Creature) -> (u32, u32) {
+    match c {
+        .Files | .Notes | .Sheet => (0xf2ca92, 0xbd821a)
+        .Browser => (0xa2d8ff, 0x3f96d9)
+        .Code | .Terminal | .Agent => (0x8ee4d8, 0x00a89a)
+        .Chat | .Mail => (0xd4c6ff, 0x957ed6)
+        .Photos | .Music => (0xa9e1b4, 0x4ca563)
+        .Settings => (0xececee, 0x85858c)
+    }
+}
+
+fn body(path: str) -> Part { Part { path: path.clone(), tone: .Body } }
+
+fn shape(c: Creature) -> Vec<Part> {
+    match c {
+        .Files => [
+            body("M2 7a3 3 0 0 1 3-3h4.5a3 3 0 0 1 2.2 1L13.5 7H22a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3z")
+            body("M6 21h3v5H6zM18 21h3v5h-3z")
+        ]
+        .Browser => [
+            body(oval(13.5, 13.5, 9.5, 9.5))
+            Part { path: "M4.5 13.5C-1 18 1 21 6 20.5c6-.5 14-4 18-8.5 3-3.5 1-5.5-2.5-5", tone: .Second, line: 2.2 }
+        ]
+        .Code => [
+            body("M7.5 9a5 5 0 0 1 5-5h2a5 5 0 0 1 5 5v8a5 5 0 0 1-5 5h-2a5 5 0 0 1-5-5z")
+            Part { path: "M5 9l-3.5 4.5L5 18M22 9l3.5 4.5L22 18", tone: .Body, line: 2.5 }
+            body("M9 20h3v6H9zM15 20h3v6h-3z")
+        ]
+        .Terminal => [
+            body("M2 7a4 4 0 0 1 4-4h15a4 4 0 0 1 4 4v10a4 4 0 0 1-4 4H6a4 4 0 0 1-4-4z")
+            body("M6 20h3v6H6zM18 20h3v6h-3z")
+        ]
+        .Notes => [
+            body("M5 4a2 2 0 0 1 2-2h9l6 6v13a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2z")
+            Part { path: "M16 2v4a2 2 0 0 0 2 2h4z", tone: .Second }
+            body("M8 21h3v5H8zM16 21h3v5h-3z")
+        ]
+        .Chat => [body("M13.5 2C20.5 2 25 6 25 11.5C25 17 20.5 21 13.5 21q-1.5 0-3-.3L4.5 25l.8-6.5Q2 15.8 2 11.5C2 6 6.5 2 13.5 2z")]
+        .Mail => [
+            body("M2 7a3 3 0 0 1 3-3h17a3 3 0 0 1 3 3v12a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3z")
+            Part { path: "M3 5.5l10.5 7L24 5.5", tone: .Hole, line: 1.6 }
+            body("M6 21h3v5H6zM18 21h3v5h-3z")
+        ]
+        .Sheet => [
+            body("M3.5 2H9v7H2V3.5A1.5 1.5 0 0 1 3.5 2zM10 2h7v7h-7zM18 2h5.5A1.5 1.5 0 0 1 25 3.5V9h-7zM2 10h7v7H2zM18 10h7v7h-7z")
+            body("M2 18h7v7H3.5A1.5 1.5 0 0 1 2 23.5zM10 18h7v7h-7zM18 18h7v5.5a1.5 1.5 0 0 1-1.5 1.5H18z")
+            Part { path: "M10 10h7v7h-7z", tone: .Second }
+        ]
+        .Photos => [body("M9 3h9l2 3h2a3 3 0 0 1 3 3v11a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3V9a3 3 0 0 1 3-3h2z"), Part { path: oval(13.5, 14.0, 6.0, 6.0), tone: .Hole }]
+        .Music => [
+            body("M8 5.5 23 2v5L11 9.8V20H8z"), body("M20 4h3v13h-3z")
+            body(oval(6.5, 20.0, 5.0, 5.0)), body(oval(18.5, 17.5, 5.0, 5.0))
+        ]
+        .Agent => [body("M13.5 1c1.2 0 1.5 1.5 2 3.5 1 4 3 6 7 7 2 .5 3.5.8 3.5 2 0 1.2-1.5 1.5-3.5 2-4 1-6 3-7 7-.5 2-.8 3.5-2 3.5-1.2 0-1.5-1.5-2-3.5-1-4-3-6-7-7-2-.5-3.5-.8-3.5-2 0-1.2 1.5-1.5 3.5-2 4-1 6-3 7-7 .5-2 .8-3.5 2-3.5z")]
+        .Settings => {
+            let parts = [body(oval(13.5, 13.5, 9.0, 9.0))]
+            for i in 0..8u64 {
+                let t = TAU * i.to_f32() / 8.0
+                let (x, y) = (std.f32.cos(t), std.f32.sin(t))
+                parts.push(Part { path: "M${13.5 + x * 7.0} ${13.5 + y * 7.0}L${13.5 + x * 10.0} ${13.5 + y * 10.0}", tone: .Body, line: 4.4 })
+            }
+            parts
+        }
+    }
+}
+
+fn eyes(c: Creature) -> Vec<Point> {
+    let (ax, ay, bx, by): (f32, f32, f32, f32) = match c {
+        .Files => (10.0, 14.0, 17.0, 14.0)
+        .Browser => (11.0, 10.5, 17.0, 10.5)
+        .Code => (11.0, 11.5, 16.0, 11.5)
+        .Terminal => (9.0, 12.0, 18.0, 12.0)
+        .Notes => (10.5, 13.5, 16.5, 13.5)
+        .Chat => (9.5, 9.5, 17.5, 9.5)
+        .Mail => (8.5, 16.0, 18.5, 16.0)
+        .Sheet => (5.5, 13.5, 21.5, 13.5)
+        .Photos => return [Point { x: 13.5, y: 14.0 }]
+        .Music => (6.0, 20.0, 18.0, 17.5)
+        .Agent => (10.7, 13.0, 16.3, 13.0)
+        .Settings => (10.3, 13.0, 16.7, 13.0)
+    }
+    [Point { x: ax, y: ay }, Point { x: bx, y: by }]
+}
+
+/// Adds the eyes, and whatever else changes when a creature wakes up.
+fn add_face(mut parts: Vec<Part>, c: Creature, f: Face) {
+    let dx = f.x.to_f32() * GAZE_STEP
+    let dy = f.y.to_f32() * GAZE_STEP
+    if f.mood == .Asleep {
+        // The camera's eye is a closed lid inside its dark lens.
+        if c == .Photos { parts.push(Part { path: "M9.5 13q4 4.5 8 0", tone: .Body, line: 2.0 }); return }
+        let pair = eyes(c)
+        // Narrower when the eyes are close, so the lids don't join up.
+        let half = std.f32.min(2.0, (pair[1].x - pair[0].x) * 0.3)
+        for e in pair { parts.push(Part { path: "M${e.x - half} ${e.y}q${half} 2 ${half * 2.0} 0", tone: .Hole, line: 1.7 }) }
+        return
+    }
+    if c == .Photos { parts.push(Part { path: oval(13.5, 14.0, 4.7, 4.7), tone: .White }) }
+    if c == .Chat { parts.push(Part { path: oval(13.5 + dx, 15.5 + dy, 2.2, 2.5), tone: .Hole }) }
+    if c == .Terminal {
+        parts.push(Part { path: "M${7.5 + dx} ${8.5 + dy}l4 3.5-4 3.5", tone: .Hole, line: 2.5 })
+        // Its cursor blinks instead.
+        if f.mood == .Awake { parts.push(Part { path: "M${15.5 + dx} ${15.5 + dy}h5", tone: .Hole, line: 2.5 }) }
+        return
+    }
+    for e in eyes(c) {
+        let wide = if c == .Photos { 2.3 } else { 1.7 }
+        parts.push(Part { path: oval(e.x + dx, e.y + dy, wide, if f.mood == .Blink { 0.5 } else { 2.5 }), tone: .Hole })
+    }
+}
+
+/// The creature as `size` x `size` pixels. The one in use is crimson.
+fn draw_creature(c: Creature, f: Face, size: u64) -> Vec<u8> {
+    let parts = shape(c)
+    add_face(mut parts, c, f)
+    let (main, second) = colors(if f.grey { .Settings } else { c })
+    if f.active { paint(parts, ACTIVE_BODY, 0xffffff, size) } else { paint(parts, main, second, size) }
+}
+
+/// Which way to look from (`x`, `y`) to see the pointer, in gaze steps. Distances are in points.
+fn gaze(x: f32, y: f32, px: f32, py: f32) -> (i32, i32) {
+    let (dx, dy) = (px - x, py - y)
+    let far = std.f32.max(40.0, std.f32.sqrt(dx * dx + dy * dy))
+    (std.f32.round(dx / far * 1.6 / GAZE_STEP).to_i32(), std.f32.round(dy / far * 1.4 / GAZE_STEP).to_i32())
+}

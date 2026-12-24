@@ -1,0 +1,236 @@
+/// Preferences: what can be changed, how it's saved, and the panel that changes it.
+namespace bar
+
+@derive(Copy, Eq) struct Prefs {
+    /// The bar's height in points. Everything on the bar is sized from it.
+    height: i64 = FULL_SIZE
+    /// Points between icons at full size.
+    spacing: i64 = 8
+    creatures: bool = true
+    color: bool = true
+    motion: bool = true
+    /// Keeps a creature awake while its app has a badge.
+    unread: bool = false
+    title: bool = true
+    tray: bool = true
+}
+
+@derive(Copy, Eq) enum Size { Bar, Spacing }
+
+@derive(Copy, Eq) enum Toggle { Creatures, Color, Motion, Unread, Title, Tray, Login }
+
+/// The bar height shown as 100%.
+const FULL_SIZE: i64 = 38
+const MAX_HEIGHT: i64 = 56
+const PREFS_W: f32 = 320.0
+/// Space the button needs around its icon for the marks below it.
+const ICON_MARGIN: i64 = 8
+
+/// Smallest, largest and step. Steps of 2 keep pictures on whole pixels at 150% scaling.
+fn limits(size: Size) -> (i64, i64, i64) {
+    match size {
+        .Bar => (24, MAX_HEIGHT, 2)
+        .Spacing => (0, 40, 2)
+    }
+}
+
+fn size_of(p: Prefs, size: Size) -> i64 { match size { .Bar => p.height, .Spacing => p.spacing } }
+
+/// Changes one size, within its limits.
+fn resized(p: Prefs, size: Size, value: i64) -> Prefs {
+    let (lo, hi, _) = limits(size)
+    let n = std.num.clamp(value, lo, hi)
+    match size { .Bar => Prefs { height: n, ..p }, .Spacing => Prefs { spacing: n, ..p } }
+}
+
+/// How far along its slider a size is, from 0 to 1, and back.
+fn ratio_of(p: Prefs, size: Size) -> f32 {
+    let (lo, hi, _) = limits(size)
+    (size_of(p, size) - lo).to_f32() / (hi - lo).to_f32()
+}
+
+fn at_ratio(size: Size, ratio: f32) -> i64 {
+    let (lo, hi, step) = limits(size)
+    lo + std.f32.round(ratio * ((hi - lo) / step).to_f32()).to_i64() * step
+}
+
+fn size_label(p: Prefs, size: Size) -> str {
+    match size {
+        .Bar => "${(p.height * 100 + FULL_SIZE / 2) / FULL_SIZE}%"
+        .Spacing => "${p.spacing}"
+    }
+}
+fn is_on(p: Prefs, t: Toggle) -> bool {
+    match t {
+        .Creatures => p.creatures
+        .Color => p.color
+        .Motion => p.motion
+        .Unread => p.unread
+        .Title => p.title
+        .Tray => p.tray
+        .Login => false
+    }
+}
+
+fn with_toggle(p: Prefs, t: Toggle, on: bool) -> Prefs {
+    match t {
+        .Creatures => Prefs { creatures: on, ..p }
+        .Color => Prefs { color: on, ..p }
+        .Motion => Prefs { motion: on, ..p }
+        .Unread => Prefs { unread: on, ..p }
+        .Title => Prefs { title: on, ..p }
+        .Tray => Prefs { tray: on, ..p }
+        .Login => p
+    }
+}
+
+/// A length that is `full` points at full size, rounded to even points.
+fn scaled(p: Prefs, full: i64) -> f32 { ((full * p.height + FULL_SIZE) / (FULL_SIZE * 2) * 2).to_f32() }
+
+fn bar_h(p: Prefs) -> f32 { p.height.to_f32() }
+fn icon_w(p: Prefs) -> f32 { std.num.min(p.height * 15 / 19 / 2 * 2, p.height - ICON_MARGIN).to_f32() }
+fn cell_w(p: Prefs) -> f32 { icon_w(p) + scaled(p, p.spacing) }
+/// Start, Search and Task View, a little smaller than the app icons.
+fn mark_w(p: Prefs) -> f32 { std.f32.round(icon_w(p) * 7.0 / 18.0) * 2.0 }
+/// Where the first app button starts: after those three and a gap.
+fn apps_x(p: Prefs) -> f32 { cell_w(p) * 3.0 + scaled(p, 10) }
+fn text_pt(p: Prefs) -> f32 { std.num.max(10, (p.height * 13 + FULL_SIZE / 2) / FULL_SIZE).to_f32() }
+fn tray_icon_w(p: Prefs) -> f32 { std.f32.floor((text_pt(p) + 5.0) / 2.0) * 2.0 }
+fn tray_cell_w(p: Prefs) -> f32 { tray_icon_w(p) + scaled(p, 10) }
+fn badge_w(p: Prefs) -> f32 { std.f32.max(10.0, scaled(p, 12)) }
+
+fn size_key(size: Size) -> str { match size { .Bar => "height", .Spacing => "spacing" } }
+fn toggle_key(t: Toggle) -> str {
+    match t {
+        .Creatures => "creatures"
+        .Color => "color"
+        .Motion => "motion"
+        .Unread => "unread"
+        .Title => "title"
+        .Tray => "tray"
+        .Login => "login"
+    }
+}
+
+fn all_sizes() -> Vec<Size> { [.Bar, .Spacing] }
+fn saved_toggles() -> Vec<Toggle> { [.Creatures, .Color, .Motion, .Unread, .Title, .Tray] }
+
+/// One "name=value" line each.
+fn prefs_text(p: Prefs) -> str {
+    let out = ""
+    for size in all_sizes() { out.push("${size_key(size)}=${size_of(p, size)}\n") }
+    for t in saved_toggles() { out.push("${toggle_key(t)}=${if is_on(p, t) { "on" } else { "off" }}\n") }
+    out
+}
+
+/// Skips lines it doesn't understand and keeps sizes within their limits.
+fn parse_prefs(text: str) -> Prefs {
+    let p = Prefs {}
+    for line in text.lines() {
+        let parts = line.trim().split("=")
+        if parts.len() != 2 { continue }
+        for size in all_sizes() {
+            if parts[0] == size_key(size) { p = resized(p, size, std.num.parse_i64(parts[1]) ?? size_of(p, size)) }
+        }
+        for t in saved_toggles() {
+            if parts[0] == toggle_key(t) && (parts[1] == "on" || parts[1] == "off") { p = with_toggle(p, t, parts[1] == "on") }
+        }
+    }
+    p
+}
+
+/// A row of the panel. `gap` puts a line above it.
+enum PrefRow { Slider { size: Size, label: str }, Switch { toggle: Toggle, label: str, gap: bool }, Reset }
+
+fn pref_rows() -> Vec<PrefRow> {
+    [
+        .Slider { size: .Bar, label: "Size" }
+        .Slider { size: .Spacing, label: "Spacing" }
+        .Switch { toggle: .Creatures, label: "Creatures instead of app icons", gap: true }
+        .Switch { toggle: .Color, label: "Color creatures by kind", gap: false }
+        .Switch { toggle: .Motion, label: "Blink and watch the mouse", gap: false }
+        .Switch { toggle: .Unread, label: "Stay awake for unread badges", gap: false }
+        .Switch { toggle: .Title, label: "Show the window title", gap: true }
+        .Switch { toggle: .Tray, label: "Show tray icons", gap: false }
+        .Switch { toggle: .Login, label: "Start at login", gap: false }
+        .Reset
+    ]
+}
+
+fn has_gap(row: PrefRow) -> bool { row is .Switch { gap: true, .. } || row is .Reset }
+
+fn prefs_height() -> f32 {
+    let h = POPUP_PAD * 2.0
+    for row in pref_rows() { h += if has_gap(row) { ROW_H + 9.0 } else { ROW_H } }
+    h
+}
+
+/// The whole row is the slider: press anywhere on it and drag.
+fn draw_slider(p: Prefs, size: Size, label: str, i: u64, mut v: ui.View<Msg>) {
+    let now = size_of(p, size)
+    let track = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x18181b, 1.0)), hover_bg: .Some(ui.Color.from_rgb(0x202024, 1.0)), corners: .Sharp })
+    let fill = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x561220, 1.0)), corners: .Sharp })
+    let edge = v.style(ui.Style { bg: .Some(ink()), corners: .Sharp })
+    let text = v.style(ui.Style { color: .Some(paper()), font: mono() })
+    let value = v.style(ui.Style { color: .Some(white()), font: mono() })
+    v.col_ix(i, ui.Box { h: .Fixed(ROW_H), justify: .Center }) { mut v =>
+        v.stack("track", ui.Box { h: .Fixed(ROW_H - 4.0), style: track }) { mut v =>
+            v.row("level", ui.Box { h: .Fill }) { mut v =>
+                v.rect("fill", ui.Box { w: .Fixed((PREFS_W - POPUP_PAD * 2.0 - 2.0) * ratio_of(p, size)), h: .Fill, style: fill })
+                v.rect("edge", ui.Box { w: .Fixed(2.0), h: .Fill, style: edge })
+            }
+            v.row("words", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                v.text("label", label, text)
+                v.space()
+                v.text("value", size_label(p, size), value)
+            }
+        }
+    }
+    v.on_drag { ev =>
+        match ev.kind {
+            .Start | .Move => {
+                let next = at_ratio(size, ev.ratio_x())
+                if next == now { .None } else { .Some(.Slide(size, next)) }
+            }
+            .End => .Some(.SlideEnd(size, at_ratio(size, ev.ratio_x())))
+            .Cancel => .Some(.SlideEnd(size, now))
+        }
+    }
+    v.on_input { move e => if e.kind is .Wheel { dy, .. } && dy != 0.0 { .Send(.Nudge(size, if dy < 0.0 { 1 } else { -1 })) } else { .Pass } }
+}
+
+fn draw_switch(s: State, t: Toggle, label: str, i: u64, mut v: ui.View<Msg>) {
+    let on = if t == .Login { s.login } else { is_on(s.prefs, t) }
+    // These three only change creatures.
+    let idle = !s.prefs.creatures && (t is .Color | .Motion | .Unread)
+    let row = v.style(ui.Style { hover_bg: if idle { .None } else { .Some(ui.Color.from_rgb(0x1c1c20, 1.0)) }, corners: .Sharp })
+    let text = v.style(ui.Style { color: .Some(if idle { ui.Color.from_rgb(0x5a5a60, 1.0) } else { ui.Color.from_rgb(0xc8c8cc, 1.0) }), font: mono() })
+    let edge = if idle { ui.Color.from_rgb(0x2c2c30, 1.0) } else if on { ink() } else { ui.Color.from_rgb(0x5a5a60, 1.0) }
+    let mark = v.style(ui.Style { bg: if on && !idle { .Some(ink()) } else { .None }, border: .Some(edge), border_w: 1.0, corners: .Sharp })
+    v.row_ix(i, ui.Box { h: .Fixed(ROW_H), align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: row }) { mut v =>
+        v.text("label", label, text)
+        v.space()
+        v.rect("on", ui.Box { w: .Fixed(10.0), h: .Fixed(10.0), style: mark })
+    }
+    if !idle { v.on_click(.Flip(t)) }
+}
+
+fn draw_prefs(s: State, mut v: ui.View<Msg>) {
+    let rule = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x262626, 1.0)) })
+    let rows = pref_rows()
+    for i in 0..rows.len() {
+        if has_gap(rows[i]) {
+            v.col_at("gap", i, ui.Box { h: .Fixed(9.0), justify: .Center }) { mut v => v.rect("rule", ui.Box { h: .Fixed(1.0), style: rule }) }
+        }
+        match rows[i] {
+            .Slider { size, label } => draw_slider(s.prefs, size, label, i, mut v)
+            .Switch { toggle, label, .. } => draw_switch(s, toggle, label, i, mut v)
+            .Reset => {
+                let row = v.style(ui.Style { hover_bg: .Some(ui.Color.from_rgb(0x1c1c20, 1.0)), corners: .Sharp })
+                let text = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0xc8c8cc, 1.0)), font: mono() })
+                v.row_ix(i, ui.Box { h: .Fixed(ROW_H), align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: row }) { mut v => v.text("label", "Reset to defaults", text) }
+                v.on_click(.ResetPrefs)
+            }
+        }
+    }
+}

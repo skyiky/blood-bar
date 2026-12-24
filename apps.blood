@@ -1,0 +1,171 @@
+/// The app list: which windows belong to which button, what is pinned, and in what order.
+namespace bar
+
+struct Task { hwnd: u64, title: str }
+
+struct App {
+    /// The ID Windows groups taskbar buttons by, or the program's path if it has none.
+    id: str
+    exe: str
+    name: str
+    pinned: bool = false
+    /// The app asked for attention while it was in the background.
+    flash: bool = false
+    icon: ui.ImageId = ui.ImageId.none()
+    icon_tried: bool = false
+    /// Drawn instead of the app's own icon. `face` is how it was last drawn.
+    creature: Option<Creature> = .None
+    face: Option<Face> = .None
+    /// The window whose badge is shown, and its picture number. `badge_drawn` is the number uploaded.
+    badge_from: u64 = 0
+    badge_rev: i32 = 0
+    badge_drawn: i32 = 0
+    badge: ui.ImageId = ui.ImageId.none()
+    progress: Button = Button {}
+    tasks: Vec<Task> = []
+}
+
+/// Another app's icon from the notification area. `drawn` is the picture number uploaded.
+struct TrayIcon { key: u64, rev: u64, drawn: u64 = 0, icon: ui.ImageId = ui.ImageId.none() }
+
+/// An open window and the app it belongs to.
+struct Found { hwnd: u64, title: str, id: str, exe: str }
+
+/// Updates `apps` to match the open windows. Buttons and windows keep the order they first appeared
+/// in, instead of the z-order Windows reports. Returns the pictures of removed buttons, to be freed.
+fn sync(mut apps: Vec<App>, found: Vec<Found>) -> Vec<ui.ImageId> {
+    for i in 0..apps.len() {
+        let next: Vec<Task> = []
+        for old in apps[i].tasks {
+            for f in found {
+                if f.hwnd == old.hwnd && f.id == apps[i].id { next.push(Task { hwnd: f.hwnd, title: f.title.clone() }) }
+            }
+        }
+        for f in found {
+            if f.id == apps[i].id && !has_task(next, f.hwnd) { next.push(Task { hwnd: f.hwnd, title: f.title.clone() }) }
+        }
+        if next.is_empty() { apps[i].flash = false }
+        apps[i].tasks = move next
+    }
+    for f in found {
+        if find_app(apps, f.id) is .Some(i) {
+            if !has_task(apps[i].tasks, f.hwnd) { apps[i].tasks.push(Task { hwnd: f.hwnd, title: f.title.clone() }) }
+        } else {
+            apps.push(App {
+                id: f.id.clone(), exe: f.exe.clone(), name: ""
+                tasks: [Task { hwnd: f.hwnd, title: f.title.clone() }]
+            })
+        }
+    }
+    let unused: Vec<ui.ImageId> = []
+    for a in apps { if !a.pinned && a.tasks.is_empty() { unused.push(a.icon); unused.push(a.badge) } }
+    apps.retain { a => a.pinned || !a.tasks.is_empty() }
+    unused
+}
+
+/// Updates `tray` from (key, picture number) pairs. Returns the pictures of removed icons.
+fn sync_tray(mut tray: Vec<TrayIcon>, pairs: Vec<u64>, count: u64) -> Vec<ui.ImageId> {
+    let next: Vec<TrayIcon> = []
+    let unused: Vec<ui.ImageId> = []
+    for i in 0..count {
+        let t = TrayIcon { key: pairs[i * 2], rev: pairs[i * 2 + 1] }
+        for old in tray { if old.key == t.key { t.drawn = old.drawn; t.icon = old.icon } }
+        next.push(move t)
+    }
+    for old in tray { if !has_key(next, old.key) { unused.push(old.icon) } }
+    tray = move next
+    unused
+}
+
+fn has_key(tray: Vec<TrayIcon>, key: u64) -> bool {
+    for t in tray { if t.key == key { return true } }
+    false
+}
+
+/// The button order as text, to notice when positions have shifted.
+fn order_of(apps: Vec<App>) -> str {
+    let out = ""
+    for a in apps { out.push("${a.id}\n") }
+    out
+}
+
+/// Picks what one button shows for an app with several windows: trouble first, then real progress.
+fn worse(a: Button, b: Button) -> Button { if urgency(b.state) > urgency(a.state) { b } else { a } }
+
+fn urgency(state: i32) -> u64 {
+    if state == PROGRESS_ERROR { 4 }
+    else if state == PROGRESS_PAUSED { 3 }
+    else if state == PROGRESS_NORMAL { 2 }
+    else if state == PROGRESS_UNKNOWN { 1 }
+    else { 0 }
+}
+
+/// Tray tooltips often have several lines.
+fn one_line(text: str) -> str {
+    let out = ""
+    for line in text.lines() {
+        let part = line.trim()
+        if part.is_empty() { continue }
+        if !out.is_empty() { out.push(" · ") }
+        out.push(part)
+    }
+    out
+}
+
+fn has_task(tasks: Vec<Task>, hwnd: u64) -> bool {
+    for t in tasks { if t.hwnd == hwnd { return true } }
+    false
+}
+
+fn find_app(apps: Vec<App>, id: str) -> Option<u64> {
+    for i in 0..apps.len() { if apps[i].id == id { return .Some(i) } }
+    .None
+}
+
+fn app_of(apps: Vec<App>, hwnd: u64) -> Option<u64> {
+    for i in 0..apps.len() { if has_task(apps[i].tasks, hwnd) { return .Some(i) } }
+    .None
+}
+
+/// Where a button lands after being dragged `slots` places, kept inside the list.
+fn drop_index(from: u64, slots: i64, count: u64) -> u64 {
+    let to = from.to_i64() + slots
+    if to < 0 { return 0 }
+    if to >= count.to_i64() { return count - 1 }
+    to.to_u64()
+}
+
+fn move_app(mut apps: Vec<App>, from: u64, to: u64) {
+    let i = from
+    while i < to { apps.swap(i, i + 1); i += 1 }
+    while i > to { apps.swap(i, i - 1); i -= 1 }
+}
+
+/// One "id<TAB>exe" line for each pinned app, in button order.
+fn pins_text(apps: Vec<App>) -> str {
+    let out = ""
+    for a in apps { if a.pinned { out.push("${a.id}\t${a.exe}\n") } }
+    out
+}
+
+fn parse_pins(text: str) -> Vec<App> {
+    let apps: Vec<App> = []
+    for line in text.lines() {
+        let parts = line.trim().split("\t")
+        if parts[0].is_empty() || find_app(apps, parts[0]) is .Some(_) { continue }
+        let exe = if parts.len() > 1 { parts[1].clone() } else { "" }
+        apps.push(App { id: parts[0].clone(), exe: move exe, name: "", pinned: true })
+    }
+    apps
+}
+
+/// Store apps can't be started as administrator, and neither can File Explorer.
+fn can_elevate(a: App) -> bool { !a.id.contains("!") && a.id != "Microsoft.Windows.Explorer" }
+
+fn clip(title: str, max: u64) -> str {
+    if title.len() <= max { return title.clone() }
+    let end = title.floor_char_boundary(if max > 3 { max - 3 } else { 0 })
+    "${title[0..end].trim()}..."
+}
+
+fn two(n: u16) -> str { if n < 10 { "0$n" } else { "$n" } }

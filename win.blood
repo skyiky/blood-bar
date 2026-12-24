@@ -1,0 +1,244 @@
+/// The Win32 calls the bar needs. Window handles are plain `u64` values; 0 is null.
+namespace bar
+
+extern service Win {
+    fn top_window(parent: u64) -> u64 = "GetTopWindow"
+    fn get_window(hwnd: u64, cmd: u32) -> u64 = "GetWindow"
+    fn find_window(@ptr class: [u16], @ptr title: [u16]) -> u64 = "FindWindowW"
+    fn is_visible(hwnd: u64) -> i32 = "IsWindowVisible"
+    fn is_iconic(hwnd: u64) -> i32 = "IsIconic"
+    fn window_text(hwnd: u64, @ptr mut text: [u16], cap: i32) -> i32 = "GetWindowTextW"
+    fn window_long(hwnd: u64, index: i32) -> i64 = "GetWindowLongPtrW"
+    fn window_rect(hwnd: u64, mut r: Rect) -> i32 = "GetWindowRect"
+    fn foreground() -> u64 = "GetForegroundWindow"
+    fn set_foreground(hwnd: u64) -> i32 = "SetForegroundWindow"
+    fn show_async(hwnd: u64, cmd: i32) -> i32 = "ShowWindowAsync"
+    fn metric(index: i32) -> i32 = "GetSystemMetrics"
+    fn system_dpi() -> u32 = "GetDpiForSystem"
+    fn local_time(mut t: SystemTime) = "GetLocalTime"
+    fn dwm_attribute(hwnd: u64, attr: u32, @ptr mut out: [u32], size: u32) -> i32 = "DwmGetWindowAttribute"
+    fn system_rect(action: u32, param: u32, mut r: Rect, flags: u32) -> i32 = "SystemParametersInfoW"
+    fn app_bar(msg: u32, mut data: AppBarData) -> u64 = "bar_app_bar"
+    fn post(hwnd: u64, msg: u32, w: u64, l: i64) -> i32 = "PostMessageW"
+    fn key_state(vk: i32) -> i16 = "GetAsyncKeyState"
+    fn cursor(mut at: Cursor) -> i32 = "GetCursorPos"
+}
+
+/// The helpers in `native.c` and `tray.c`.
+extern service Native {
+    fn init() = "bar_init"
+    fn attach(hwnd: u64, host: u64, main_window: u32) -> u32 = "bar_attach"
+    fn take_flags() -> u32 = "bar_take_flags"
+    fn take_flash() -> u64 = "bar_take_flash"
+    fn pointer(bar: u64, popup: u64) -> u32 = "bar_pointer"
+    fn app_exe(hwnd: u64, mut out: [u8]) -> u64 = "bar_app_exe"
+    fn app_id(hwnd: u64, mut out: [u8]) -> u64 = "bar_app_id"
+    fn app_name(id: [u8], exe: [u8], mut out: [u8]) -> u64 = "bar_app_name"
+    fn windows_pins(mut out: [u8]) -> u64 = "bar_windows_pins"
+    fn icon(file: [u8], id: [u8], exe: [u8], hwnd: u64, size: u32, mut out: [u8]) -> u32 = "bar_icon"
+    fn launch(id: [u8], exe: [u8], admin: u32) = "bar_launch"
+    fn open(target: [u8]) = "bar_open"
+    fn win_key(vk: u32) = "bar_win_key"
+    fn hidden_icons() = "bar_hidden_icons"
+    fn login(mode: u32) -> u32 = "bar_login"
+    fn thumbs_clear() = "bar_thumbs_clear"
+    fn thumb(popup: u64, src: u64, x: i32, y: i32, w: i32, h: i32) -> u32 = "bar_thumb"
+    fn volume(delta: i32, mute: u32) = "bar_volume"
+    fn status(mut s: Status) = "bar_status"
+
+    fn tray_start() = "bar_tray_start"
+    fn tray_stop() = "bar_tray_stop"
+    fn tray_list(mut out: [u64]) -> u64 = "bar_tray_list"
+    fn tray_tip(key: u64, mut out: [u8]) -> u64 = "bar_tray_tip"
+    fn tray_icon(key: u64, size: u32, mut out: [u8]) -> u32 = "bar_tray_icon"
+    fn tray_place(key: u64, x: i32, y: i32, w: i32, h: i32) = "bar_tray_place"
+    fn tray_hover(key: u64, over: u32) = "bar_tray_hover"
+    fn tray_click(key: u64, which: u32) = "bar_tray_click"
+    fn button(hwnd: u64, mut b: Button) = "bar_button"
+    fn badge(hwnd: u64, size: u32, mut out: [u8]) -> u32 = "bar_badge"
+}
+
+/// What an app asked Windows to show on its taskbar button. `badge` is a picture number, or 0.
+@repr(C) @derive(Copy, Eq)
+struct Button {
+    state: i32 = 0
+    /// Runs to 65535.
+    value: i32 = 0
+    badge: i32 = 0
+}
+
+/// Battery and volume are percentages, or -1 when there's no such device.
+@repr(C) @derive(Copy, Eq)
+struct Status {
+    battery: i32 = -1
+    charging: i32 = 0
+    volume: i32 = -1
+    muted: i32 = 0
+    network: i32 = 0
+}
+
+@repr(C) @derive(Copy)
+struct Rect { left: i32 = 0, top: i32 = 0, right: i32 = 0, bottom: i32 = 0 }
+
+/// Where the pointer is, in pixels.
+@repr(C) @derive(Copy, Eq)
+struct Cursor { x: i32 = 0, y: i32 = 0 }
+
+@repr(C) @derive(Copy)
+struct SystemTime {
+    year: u16 = 0, month: u16 = 0, weekday: u16 = 0, day: u16 = 0
+    hour: u16 = 0, minute: u16 = 0, second: u16 = 0, ms: u16 = 0
+}
+
+/// `APPBARDATA`, 48 bytes on x64.
+@repr(C) @derive(Copy)
+struct AppBarData {
+    size: u32 = 48
+    hwnd: u64 = 0
+    callback: u32 = 0
+    edge: u32 = 0
+    rect: Rect = Rect {}
+    param: i64 = 0
+}
+
+const GW_HWNDNEXT: u32 = 2
+const GW_OWNER: u32 = 4
+const GWL_EXSTYLE: i32 = -20
+const WS_EX_TOOLWINDOW: u64 = 0x80
+const WS_EX_APPWINDOW: u64 = 0x40000
+const WS_EX_NOACTIVATE: u64 = 0x8000000
+const DWMWA_CLOAKED: u32 = 14
+const SW_MINIMIZE: i32 = 6
+const SW_RESTORE: i32 = 9
+const SPI_GETWORKAREA: u32 = 0x30
+const SPI_GETCLIENTAREAANIMATION: u32 = 0x1042
+const ABM_NEW: u32 = 0
+const ABM_REMOVE: u32 = 1
+const ABM_QUERYPOS: u32 = 2
+const ABM_SETPOS: u32 = 3
+const ABE_TOP: u32 = 1
+const WM_SYSCOMMAND: u32 = 0x112
+const SC_CLOSE: u64 = 0xF060
+const VK_SHIFT: i32 = 0x10
+const FLAG_REDOCK: u32 = 1
+const OVER_BAR: u32 = 1
+const OVER_POPUP: u32 = 2
+const PRESSED_ELSEWHERE: u32 = 4
+const PRESSED_ESC: u32 = 8
+const PROGRESS_UNKNOWN: i32 = 1
+const PROGRESS_NORMAL: i32 = 2
+const PROGRESS_ERROR: i32 = 4
+const PROGRESS_PAUSED: i32 = 8
+
+/// The Alt+Tab rule: unowned windows, plus any that ask for a taskbar button.
+fn wants_button(ex_style: u64, owner: u64) -> bool {
+    if ex_style & WS_EX_APPWINDOW != 0 { return true }
+    owner == 0 && ex_style & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) == 0
+}
+
+fn is_app_window(hwnd: u64) -> bool needs { Win } {
+    if Win.is_visible(hwnd) == 0 { return false }
+    let ex = Win.window_long(hwnd, GWL_EXSTYLE) & 0xFFFFFFFF
+    if !wants_button(ex.to_u64(), Win.get_window(hwnd, GW_OWNER)) { return false }
+    let cloaked: Vec<u32> = [0]
+    let _ = Win.dwm_attribute(hwnd, DWMWA_CLOAKED, mut cloaked, 4)
+    cloaked[0] == 0
+}
+
+/// The next open app window behind this one, or 0.
+fn window_below(hwnd: u64) -> u64 needs { Win } {
+    let at = Win.get_window(hwnd, GW_HWNDNEXT)
+    for _ in 0..4096u64 {
+        if at == 0 || (is_app_window(at) && Win.is_iconic(at) == 0 && !title_of(at).is_empty()) { break }
+        at = Win.get_window(at, GW_HWNDNEXT)
+    }
+    at
+}
+
+fn title_of(hwnd: u64) -> str needs { Win } {
+    let units: Vec<u16> = []
+    for _ in 0..256u64 { units.push(0) }
+    let n = Win.window_text(hwnd, mut units, 256)
+    if n <= 0 { return "" }
+    std.utf16.utf16_to_utf8_lossy(units.view_of()[0..n.to_u64()])
+}
+
+/// True when the foreground app covers the whole primary screen, such as a video or a game.
+fn is_fullscreen(hwnd: u64) -> bool needs { Win } {
+    if hwnd == 0 || !is_app_window(hwnd) { return false }
+    let r = Rect {}
+    if Win.window_rect(hwnd, mut r) == 0 { return false }
+    r.left == 0 && r.top == 0 && r.right == Win.metric(0) && r.bottom == Win.metric(1)
+}
+
+/// The primary screen minus the edges taken by the Windows taskbar and other docked bars.
+fn work_area() -> Rect needs { Win } {
+    let r = Rect { right: Win.metric(0), bottom: Win.metric(1) }
+    let _ = Win.system_rect(SPI_GETWORKAREA, 0, mut r, 0)
+    r
+}
+
+/// False when animation effects are turned off in Windows settings.
+fn animations_on() -> bool needs { Win } {
+    let on = Rect { left: 1 }
+    let _ = Win.system_rect(SPI_GETCLIENTAREAANIMATION, 0, mut on, 0)
+    on.left != 0
+}
+
+/// Finds one of the bar's own windows by its title.
+fn own_window(name: str) -> u64 needs { Win } {
+    let class = std.utf16.utf8_to_utf16("BloodUiWindowClass")
+    class.push(0)
+    let title = std.utf16.utf8_to_utf16(name)
+    title.push(0)
+    Win.find_window(class, title)
+}
+
+/// Reserves the top edge, so maximized windows stop below the bar. Returns the granted top.
+fn reserve_top(hwnd: u64, height_px: i32) -> i32 needs { Win } {
+    let d = AppBarData { hwnd, edge: ABE_TOP }
+    let _ = Win.app_bar(ABM_NEW, mut d)
+    d.rect = Rect { right: Win.metric(0), bottom: height_px }
+    let _ = Win.app_bar(ABM_QUERYPOS, mut d)
+    d.rect.bottom = d.rect.top + height_px
+    let _ = Win.app_bar(ABM_SETPOS, mut d)
+    d.rect.top
+}
+
+fn text_of(buf: Vec<u8>, n: u64) -> str { std.text.from_utf8_lossy(buf.view_of()[0..n]) }
+
+fn app_id_of(hwnd: u64) -> str needs { Native } {
+    let buf = std.Vec.filled<u8>(3072, 0)
+    let n = Native.app_id(hwnd, mut buf)
+    text_of(buf, n)
+}
+
+fn app_exe_of(hwnd: u64) -> str needs { Native } {
+    let buf = std.Vec.filled<u8>(3072, 0)
+    let n = Native.app_exe(hwnd, mut buf)
+    text_of(buf, n)
+}
+
+fn app_name_of(id: str, exe: str) -> str needs { Native } {
+    let buf = std.Vec.filled<u8>(3072, 0)
+    let n = Native.app_name(std.bytes.of_str(id), std.bytes.of_str(exe), mut buf)
+    text_of(buf, n)
+}
+
+/// Empty when the app draws its own tooltip.
+fn tray_tip_of(key: u64) -> str needs { Native } {
+    let buf = std.Vec.filled<u8>(1024, 0)
+    let n = Native.tray_tip(key, mut buf)
+    one_line(text_of(buf, n))
+}
+
+fn button_of(hwnd: u64) -> Button needs { Native } {
+    let b = Button {}
+    Native.button(hwnd, mut b)
+    b
+}
+
+fn release_edge(hwnd: u64) needs { Win } {
+    let d = AppBarData { hwnd }
+    let _ = Win.app_bar(ABM_REMOVE, mut d)
+}

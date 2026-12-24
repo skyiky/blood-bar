@@ -1,0 +1,224 @@
+/// A small vector painter: turns SVG paths into RGBA pictures with smooth edges.
+namespace bar
+
+/// Drawings use a square of this many units, whatever size they're painted at.
+const GRID: f32 = 27.0
+/// Rows sampled in each pixel. Coverage along a row is exact.
+const ROWS: u64 = 8
+const TAU: f32 = 6.2831853
+
+/// `Hole` cuts through to the bar behind.
+@derive(Copy, Eq) enum Tone { Body, Second, White, Hole }
+
+/// One shape: filled, or drawn as a round-ended line when `line` is above 0.
+struct Part { path: str, tone: Tone, line: f32 = 0.0 }
+
+@derive(Copy) struct Point { x: f32, y: f32 }
+
+/// Where a row crosses an outline, and which way the outline was going.
+@derive(Copy) struct Crossing { x: f32, turn: i32 }
+
+fn oval(cx: f32, cy: f32, rx: f32, ry: f32) -> str {
+    "M${cx - rx} ${cy}a${rx} ${ry} 0 0 1 ${rx * 2.0} 0a${rx} ${ry} 0 0 1 ${rx * -2.0} 0z"
+}
+
+/// Reads the next number and moves `i` past it.
+fn number(b: [u8], mut i: u64) -> f32 {
+    while i < b.len() && (b[i] == ' ' || b[i] == ',') { i += 1 }
+    let sign: f32 = 1.0
+    if i < b.len() && b[i] == '-' { sign = -1.0; i += 1 }
+    let value: f32 = 0.0
+    let place: f32 = 0.0
+    while i < b.len() {
+        if b[i] == '.' && place == 0.0 { place = 1.0 }
+        else if b[i] >= '0' && b[i] <= '9' {
+            let digit = (b[i] - '0').to_f32()
+            if place == 0.0 { value = value * 10.0 + digit } else { place *= 0.1; value += digit * place }
+        }
+        else { break }
+        i += 1
+    }
+    sign * value
+}
+
+fn curve(mut run: Vec<Point>, a: Point, b: Point, c: Point, d: Point) {
+    for k in 1..=12u64 {
+        let t = k.to_f32() / 12.0
+        let u = 1.0 - t
+        let (w0, w1, w2, w3) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t)
+        run.push(Point { x: w0 * a.x + w1 * b.x + w2 * c.x + w3 * d.x, y: w0 * a.y + w1 * b.y + w2 * c.y + w3 * d.y })
+    }
+}
+
+/// An SVG arc without rotation, by the conversion in the SVG specification.
+fn arc(mut run: Vec<Point>, a: Point, radii: Point, large: bool, sweep: bool, b: Point) {
+    let hx = (a.x - b.x) / 2.0
+    let hy = (a.y - b.y) / 2.0
+    let grow = std.f32.sqrt(std.f32.max(1.0, hx * hx / (radii.x * radii.x) + hy * hy / (radii.y * radii.y)))
+    let rx = radii.x * grow
+    let ry = radii.y * grow
+    let across = rx * rx * hy * hy + ry * ry * hx * hx
+    if across == 0.0 { return }
+    let k = std.f32.sqrt(std.f32.max(0.0, (rx * rx * ry * ry - across) / across)) * if large == sweep { -1.0 } else { 1.0 }
+    let cx = k * rx * hy / ry
+    let cy = -k * ry * hx / rx
+    let from = std.f32.atan2((hy - cy) / ry, (hx - cx) / rx)
+    let turn = std.f32.atan2((-hy - cy) / ry, (-hx - cx) / rx) - from
+    if sweep && turn < 0.0 { turn += TAU }
+    if !sweep && turn > 0.0 { turn -= TAU }
+    for i in 1..=16u64 {
+        let at = from + turn * i.to_f32() / 16.0
+        run.push(Point { x: (a.x + b.x) / 2.0 + cx + rx * std.f32.cos(at), y: (a.y + b.y) / 2.0 + cy + ry * std.f32.sin(at) })
+    }
+}
+
+/// Splits a path into runs of points. Knows M, L, H, V, C, Q, A and Z, in both cases.
+fn trace(path: str) -> Vec<Vec<Point>> {
+    let b: [u8] = path
+    let runs: Vec<Vec<Point>> = []
+    let run: Vec<Point> = []
+    let at = Point { x: 0.0, y: 0.0 }
+    let first = at
+    let cmd: u8 = 0
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] == ' ' || b[i] == ',' { i += 1; continue }
+        if (b[i] | 32) >= 'a' && (b[i] | 32) <= 'z' {
+            cmd = b[i]
+            i += 1
+            if cmd | 32 == 'z' { at = first; continue }
+        }
+        let base = if cmd >= 'a' { at } else { Point { x: 0.0, y: 0.0 } }
+        let kind = cmd | 32
+        if kind == 'm' {
+            if run.len() > 1 { runs.push(move run) }
+            at = Point { x: base.x + number(b, mut i), y: base.y + number(b, mut i) }
+            first = at
+            run = [at]
+            // More pairs after a move are lines.
+            cmd = if cmd == 'm' { 'l' } else { 'L' }
+            continue
+        }
+        // A shape can go on after closing, from where it started.
+        if kind == 'h' { at.x = base.x + number(b, mut i); run.push(at) }
+        else if kind == 'v' { at.y = base.y + number(b, mut i); run.push(at) }
+        else if kind == 'l' { at = Point { x: base.x + number(b, mut i), y: base.y + number(b, mut i) }; run.push(at) }
+        else if kind == 'c' || kind == 'q' {
+            let p = Point { x: base.x + number(b, mut i), y: base.y + number(b, mut i) }
+            let q = Point { x: base.x + number(b, mut i), y: base.y + number(b, mut i) }
+            if kind == 'c' {
+                let end = Point { x: base.x + number(b, mut i), y: base.y + number(b, mut i) }
+                curve(mut run, at, p, q, end)
+                at = end
+            } else {
+                let c1 = Point { x: at.x + (p.x - at.x) * 2.0 / 3.0, y: at.y + (p.y - at.y) * 2.0 / 3.0 }
+                let c2 = Point { x: q.x + (p.x - q.x) * 2.0 / 3.0, y: q.y + (p.y - q.y) * 2.0 / 3.0 }
+                curve(mut run, at, c1, c2, q)
+                at = q
+            }
+        }
+        else if kind == 'a' {
+            let radii = Point { x: number(b, mut i), y: number(b, mut i) }
+            let _ = number(b, mut i)
+            let large = number(b, mut i) != 0.0
+            let sweep = number(b, mut i) != 0.0
+            let end = Point { x: base.x + number(b, mut i), y: base.y + number(b, mut i) }
+            arc(mut run, at, radii, large, sweep, end)
+            at = end
+        }
+        else { break }
+    }
+    if run.len() > 1 { runs.push(move run) }
+    runs
+}
+
+/// The outline of a round-ended line: a box for each stretch and a circle at each point.
+fn outline(runs: Vec<Vec<Point>>, width: f32) -> Vec<Vec<Point>> {
+    let out: Vec<Vec<Point>> = []
+    let r = width / 2.0
+    for run in runs {
+        for i in 0..run.len() {
+            let a = run[i]
+            let dot: Vec<Point> = []
+            // Backwards, so circles and boxes turn the same way and overlaps don't cancel out.
+            for k in 0..16u64 {
+                let t = TAU * k.to_f32() / -16.0
+                dot.push(Point { x: a.x + r * std.f32.cos(t), y: a.y + r * std.f32.sin(t) })
+            }
+            out.push(move dot)
+            if i + 1 == run.len() { break }
+            let b = run[i + 1]
+            let long = std.f32.sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y))
+            if long == 0.0 { continue }
+            let nx = (a.y - b.y) / long * r
+            let ny = (b.x - a.x) / long * r
+            out.push([
+                Point { x: a.x + nx, y: a.y + ny }, Point { x: b.x + nx, y: b.y + ny }
+                Point { x: b.x - nx, y: b.y - ny }, Point { x: a.x - nx, y: a.y - ny }
+            ])
+        }
+    }
+    out
+}
+
+/// How much of each pixel the runs cover, from 0 to 1. Overlapping runs count once.
+fn cover(runs: Vec<Vec<Point>>, size: u64) -> Vec<f32> {
+    let out = std.Vec.filled<f32>(size * size, 0.0)
+    let scale = size.to_f32() / GRID
+    let share = 1.0 / ROWS.to_f32()
+    for row in 0..size * ROWS {
+        let y = (row.to_f32() + 0.5) * share / scale
+        let hits: Vec<Crossing> = []
+        for run in runs {
+            for i in 0..run.len() {
+                let a = run[i]
+                let b = run[(i + 1) % run.len()]
+                if (a.y <= y) == (b.y <= y) { continue }
+                hits.push(Crossing { x: (a.x + (y - a.y) / (b.y - a.y) * (b.x - a.x)) * scale, turn: if b.y > a.y { 1 } else { -1 } })
+                let k = hits.len() - 1
+                while k > 0 && hits[k - 1].x > hits[k].x { hits.swap(k - 1, k); k -= 1 }
+            }
+        }
+        let wind: i32 = 0
+        let from: f32 = 0.0
+        for h in hits {
+            if wind == 0 { from = std.num.clamp(h.x, 0.0, size.to_f32()) }
+            wind += h.turn
+            if wind != 0 { continue }
+            let to = std.num.clamp(h.x, 0.0, size.to_f32())
+            for px in from.to_u64()..std.num.min(to.to_u64() + 1, size) {
+                let left = std.f32.max(from, px.to_f32())
+                let right = std.f32.min(to, px.to_f32() + 1.0)
+                if right > left { out[row / ROWS * size + px] += (right - left) * share }
+            }
+        }
+    }
+    out
+}
+
+/// Paints the parts in order, as `size` x `size` straight-alpha RGBA.
+fn paint(parts: Vec<Part>, body: u32, second: u32, size: u64) -> Vec<u8> {
+    let sum = std.Vec.filled<f32>(size * size * 4, 0.0)
+    for p in parts {
+        let runs = trace(p.path)
+        let mask = cover(if p.line > 0.0 { outline(runs, p.line) } else { move runs }, size)
+        let ink: u32 = match p.tone { .Body => body, .Second => second, .White | .Hole => 0xffffff }
+        for i in 0..mask.len() {
+            let k = std.f32.min(1.0, mask[i])
+            if k == 0.0 { continue }
+            let under = sum[i * 4 + 3] * (1.0 - k)
+            if p.tone == .Hole { sum[i * 4 + 3] = under; continue }
+            for c in 0..3u64 {
+                let v = ((ink >> (16 - c * 8).to_u32()) & 255).to_f32()
+                sum[i * 4 + c] = (v * k + sum[i * 4 + c] * under) / (k + under)
+            }
+            sum[i * 4 + 3] = k + under
+        }
+    }
+    let px = std.Vec.filled<u8>(size * size * 4, 0)
+    for i in 0..size * size {
+        for c in 0..3u64 { px[i * 4 + c] = (sum[i * 4 + c] + 0.5).to_u8() }
+        px[i * 4 + 3] = (sum[i * 4 + 3] * 255.0 + 0.5).to_u8()
+    }
+    px
+}

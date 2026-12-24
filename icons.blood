@@ -1,0 +1,46 @@
+/// Turns any app icon into a greyscale one that reads on the near-black bar.
+namespace bar
+
+const DARKEST: u64 = 52
+const LIGHTEST: u64 = 245
+const FLAT_TONE: u64 = 225
+
+fn luma(r: u8, g: u8, b: u8) -> u64 { (r.to_u64() * 54 + g.to_u64() * 183 + b.to_u64() * 19) / 256 }
+
+/// Stretches `y` from the icon's own range to the full one, so dark icons don't vanish and
+/// single-color ones keep their detail. An icon with only one tone becomes light grey.
+fn tone(y: u64, lo: u64, hi: u64) -> u8 {
+    if hi < lo + 16 { return FLAT_TONE.to_u8() }
+    let c = std.num.clamp(y, lo, hi)
+    (DARKEST + (c - lo) * (LIGHTEST - DARKEST) / (hi - lo)).to_u8()
+}
+
+/// The tone that `share` percent of the counted pixels fall below.
+fn percentile(counts: Vec<u64>, total: u64, share: u64) -> u64 {
+    let seen: u64 = 0
+    for y in 0..256u64 {
+        seen += counts[y]
+        if seen * 100 > total * share { return y }
+    }
+    255
+}
+
+/// Converts straight-alpha RGBA in place. Alpha doesn't change.
+fn grey(mut px: Vec<u8>) {
+    let counts = std.Vec.filled<u64>(256, 0)
+    let total: u64 = 0
+    for i in 0..px.len() / 4 {
+        if px[i * 4 + 3] >= 128 {
+            counts[luma(px[i * 4], px[i * 4 + 1], px[i * 4 + 2])] += 1
+            total += 1
+        }
+    }
+    let lo = percentile(counts, total, 2)
+    let hi = percentile(counts, total, 97)
+    for i in 0..px.len() / 4 {
+        let y = tone(luma(px[i * 4], px[i * 4 + 1], px[i * 4 + 2]), lo, hi)
+        px[i * 4] = y
+        px[i * 4 + 1] = y
+        px[i * 4 + 2] = y
+    }
+}

@@ -1,0 +1,21 @@
+Package {
+    name: "bar"
+    entry: "bar.main"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true },
+    ]
+    ffi: Ffi {
+        symbols: [
+            "GetTopWindow", "GetWindow", "FindWindowW", "IsWindowVisible", "IsIconic",
+            "GetWindowTextW", "GetWindowLongPtrW", "GetWindowRect", "GetForegroundWindow",
+            "SetForegroundWindow", "ShowWindowAsync", "GetSystemMetrics", "GetDpiForSystem",
+            "GetLocalTime", "DwmGetWindowAttribute", "SystemParametersInfoW", "PostMessageW", "GetAsyncKeyState", "GetCursorPos", "bar_*",
+        ]
+        windows: Link {
+            c_sources: ["native.c", "tray.c"]
+            c_flags: ["-std=c23"]
+            libs: ["user32", "shell32", "dwmapi", "comctl32", "gdi32", "ole32", "uuid", "iphlpapi", "windowscodecs", "advapi32"]
+        }
+    }
+}

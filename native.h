@@ -1,0 +1,24 @@
+// Shared by the C helpers.
+#pragma once
+#ifndef UNICODE
+#define UNICODE
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <winsock2.h>
+#include <ws2ipdef.h>
+#include <windows.h>
+#include <stdint.h>
+
+#define TEXT_CAP 1024
+
+typedef struct { uint8_t *px; int w, h; } Pixels; // premultiplied BGRA, top row first
+
+uint64_t narrow(const wchar_t *w, uint8_t *out, size_t cap);
+bool exe_of(HWND h, wchar_t out[TEXT_CAP]);
+Pixels icon_pixels(HICON icon);
+void fit(Pixels p, int size, uint8_t *out);

@@ -1,0 +1,220 @@
+namespace bar
+
+fn found(hwnd: u64, id: str) -> Found { Found { hwnd, title: "w$hwnd", id: id.clone(), exe: "" } }
+
+fn pin(id: str) -> App { App { id: id.clone(), exe: "", name: id.clone(), pinned: true } }
+
+test "windows group under their app and keep their order" {
+    let apps: Vec<App> = [pin("chrome")]
+    let _ = sync(mut apps, [found(1, "chrome"), found(2, "term"), found(3, "chrome")])
+    assert apps.len() == 2
+    assert apps[0].tasks.len() == 2 && apps[1].id == "term"
+    let _ = sync(mut apps, [found(3, "chrome"), found(2, "term"), found(1, "chrome")])
+    assert apps[0].tasks[0].hwnd == 1 && apps[0].tasks[1].hwnd == 3
+}
+
+test "closing the last window removes the button unless it is pinned" {
+    let apps: Vec<App> = [pin("chrome")]
+    let _ = sync(mut apps, [found(1, "chrome"), found(2, "term")])
+    apps[0].flash = true
+    let _ = sync(mut apps, [])
+    assert apps.len() == 1 && apps[0].id == "chrome"
+    assert apps[0].tasks.is_empty() && !apps[0].flash
+}
+
+test "a window that changes app moves to the right button" {
+    let apps: Vec<App> = []
+    let _ = sync(mut apps, [found(1, "ApplicationFrameHost.exe")])
+    let _ = sync(mut apps, [found(1, "settings")])
+    assert apps.len() == 1 && apps[0].id == "settings"
+}
+
+test "dragging moves a button and stays inside the list" {
+    assert drop_index(0, -3, 4) == 0
+    assert drop_index(2, 9, 4) == 3
+    assert drop_index(1, 1, 4) == 2
+    let apps: Vec<App> = [pin("a"), pin("b"), pin("c")]
+    move_app(mut apps, 0, 2)
+    assert apps[0].id == "b" && apps[1].id == "c" && apps[2].id == "a"
+    move_app(mut apps, 2, 0)
+    assert apps[0].id == "a" && apps[1].id == "b"
+}
+
+test "pins survive saving, and running apps are not saved" {
+    let apps: Vec<App> = [pin("Chrome"), pin("Microsoft.Windows.Explorer")]
+    apps[0].exe = "C:\\chrome.exe"
+    let _ = sync(mut apps, [found(5, "term")])
+    let back = parse_pins(pins_text(apps))
+    assert back.len() == 2
+    assert back[0].id == "Chrome" && back[0].exe == "C:\\chrome.exe" && back[0].pinned
+    assert parse_pins("a\t\na\t\n\n").len() == 1
+}
+
+test "menus match what the app can do" {
+    let idle = app_menu(pin("Chrome"), 0)
+    assert idle.len() == 3 && idle[0].label == "Open" && idle[2].label == "Unpin"
+    let store = App { id: "Term!App", exe: "", name: "Term", tasks: [Task { hwnd: 1, title: "" }, Task { hwnd: 2, title: "" }] }
+    let items = app_menu(store, 0)
+    assert items.len() == 3
+    assert items[0].label == "New window" && items[1].label == "Pin" && items[2].label == "Close 2 windows"
+}
+
+test "icons become grey, use the full range and keep their alpha" {
+    let px: Vec<u8> = []
+    for i in 0..100u64 { px.push(if i < 50 { 10 } else { 40 }); px.push(0); px.push(60); px.push(200) }
+    grey(mut px)
+    assert px[0] == px[1] && px[1] == px[2] && px[3] == 200
+    assert px[0].to_u64() == DARKEST || px[0].to_u64() == FLAT_TONE
+    assert tone(0, 0, 200).to_u64() == DARKEST && tone(200, 0, 200).to_u64() == LIGHTEST
+    assert tone(9, 5, 12).to_u64() == FLAT_TONE
+}
+
+test "only real app windows get a button" {
+    assert wants_button(0, 0)
+    assert !wants_button(0, 7)
+    assert !wants_button(WS_EX_TOOLWINDOW, 0)
+    assert !wants_button(WS_EX_NOACTIVATE, 0)
+    assert wants_button(WS_EX_APPWINDOW, 7)
+}
+
+test "long titles are cut on a character boundary" {
+    assert clip("short", 10) == "short"
+    assert clip("a long window title", 9) == "a long..."
+    assert clip("ééééé", 6) == "é..."
+}
+
+test "closing an app hands back its pictures" {
+    let apps: Vec<App> = [pin("chrome")]
+    let _ = sync(mut apps, [found(1, "chrome"), found(2, "teams")])
+    let order = order_of(apps)
+    assert sync(mut apps, [found(1, "chrome"), found(2, "teams")]).is_empty() && order == order_of(apps)
+    assert sync(mut apps, []).len() == 2 && order != order_of(apps)
+}
+
+test "tray icons keep their picture until it changes" {
+    let tray: Vec<TrayIcon> = []
+    let _ = sync_tray(mut tray, [7, 100, 9, 101, 0, 0], 2)
+    assert tray.len() == 2 && tray[0].rev == 100
+    tray[1].drawn = 101
+    assert sync_tray(mut tray, [9, 102, 0, 0], 1).len() == 1
+    assert tray.len() == 1 && tray[0].drawn == 101 && tray[0].rev == 102
+}
+
+test "a grouped button shows the most urgent progress" {
+    let half = Button { state: PROGRESS_NORMAL, value: 32000 }
+    let failed = Button { state: PROGRESS_ERROR, value: 100 }
+    assert worse(half, failed) == failed && worse(failed, half) == failed
+    assert worse(Button {}, half) == half
+    assert worse(half, Button { state: PROGRESS_UNKNOWN }) == half
+}
+
+test "tray tooltips fit on one line" {
+    assert one_line("OneDrive\r\nBacked up and synced\n") == "OneDrive · Backed up and synced"
+    assert one_line("") == ""
+}
+
+test "apps get the creature for what they do" {
+    assert creature_of("Chrome", "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe") == .Some(.Browser)
+    assert creature_of("MSEdge", "C:\\Edge\\msedge.exe") == .Some(.Browser)
+    assert creature_of("Microsoft.Windows.Explorer", "") == .Some(.Files)
+    assert creature_of("ai.opencode.desktop", "C:\\OpenCode\\OpenCode.exe") == .Some(.Agent)
+    assert creature_of("Microsoft.VisualStudioCode", "C:\\Code.exe") == .Some(.Code)
+    assert creature_of("Microsoft.OutlookForWindows_8wekyb3d8bbwe!Microsoft.OutlookforWindows", "") == .Some(.Mail)
+    assert creature_of("MSTeams_8wekyb3d8bbwe!MSTeams", "") == .Some(.Chat)
+}
+
+test "folder names and installed sites don't decide the creature" {
+    assert creature_of("D:\\slack\\tool.exe", "D:\\slack\\tool.exe") is .None
+    assert creature_of("Chrome._crx_abc", "C:\\chrome.exe") is .None
+}
+
+fn solid(px: Vec<u8>) -> u64 {
+    let n: u64 = 0
+    for i in 0..px.len() / 4 { if px[i * 4 + 3] > 127 { n += 1 } }
+    n
+}
+
+test "shapes fill exactly, and holes cut through" {
+    let square = paint([body("M3 3H12V12H3z")], 0x102030, 0, 27)
+    assert solid(square) == 81
+    let at: u64 = (5 * 27 + 5) * 4
+    assert square[at] == 0x10 && square[at + 1] == 0x20 && square[at + 2] == 0x30 && square[at + 3] == 255
+    let cut = paint([body("M3 3H12V12H3z"), Part { path: "M4 4h2v2h-2z", tone: .Hole }], 0x102030, 0, 27)
+    assert solid(cut) == 77
+    // A line that crosses itself still counts once.
+    assert solid(paint([Part { path: "M4 13H22M13 4V22", tone: .Body, line: 4.0 }], 0, 0, 27)) > 120
+}
+
+test "every creature is drawn, and waking changes its face but not its size" {
+    let all: Vec<Creature> = [.Files, .Browser, .Code, .Terminal, .Notes, .Chat, .Mail, .Sheet, .Photos, .Music, .Agent, .Settings]
+    for c in all {
+        let asleep = draw_creature(c, Face {}, 27)
+        let awake = draw_creature(c, Face { mood: .Awake }, 27)
+        assert solid(asleep) > 150 && solid(awake) > 150
+        assert asleep != awake
+        assert awake != draw_creature(c, Face { mood: .Awake, x: 3 }, 27)
+        assert awake != draw_creature(c, Face { mood: .Blink }, 27)
+    }
+}
+
+test "only the app in use, pointed at or wanting attention is awake" {
+    let s = State { apps: [pin("a"), pin("b"), pin("c"), pin("d")], active_app: .Some(0), hover: .Some(.App(1)), lively: false }
+    s.apps[2].flash = true
+    assert face_of(s, 0) == Face { mood: .Awake, active: true }
+    assert face_of(s, 1) == Face { mood: .Awake }
+    assert face_of(s, 2) == Face { mood: .Awake }
+    assert face_of(s, 3) == Face {}
+    s.blink_ticks = 1
+    assert face_of(s, 0).mood == .Blink && face_of(s, 1).mood == .Awake
+}
+
+test "eyes follow the pointer" {
+    let (lx, ly) = gaze(100.0, 16.0, 0.0, 16.0)
+    let (rx, ry) = gaze(100.0, 16.0, 900.0, 800.0)
+    assert lx < 0 && ly == 0
+    assert rx > 0 && ry > 0
+    assert gaze(100.0, 16.0, 100.0, 16.0) == (0, 0)
+}
+
+test "preferences survive saving, and bad values are ignored" {
+    let p = Prefs { height: 40, spacing: 12, color: false, unread: true, tray: false }
+    assert parse_prefs(prefs_text(p)) == p
+    assert parse_prefs("") == Prefs {}
+    assert parse_prefs("height=abc\nnonsense\ntray=shown\ncolor=maybe\nicon=40\n") == Prefs {}
+    assert parse_prefs("height=999\nspacing=-5") == Prefs { height: MAX_HEIGHT, spacing: 0 }
+}
+
+test "one size scales the whole bar, and icons always fit" {
+    let full = Prefs {}
+    assert bar_h(full) == 38.0 && icon_w(full) == 30.0 && text_pt(full) == 13.0 && cell_w(full) == 38.0 && tray_icon_w(full) == 18.0
+    assert size_label(full, .Bar) == "100%"
+    let last = resized(full, .Bar, 0)
+    while last.height < MAX_HEIGHT {
+        let next = resized(last, .Bar, last.height + 2)
+        assert icon_w(next) + ICON_MARGIN.to_f32() <= bar_h(next) && mark_w(next) < icon_w(next)
+        assert icon_w(next) >= icon_w(last) && text_pt(next) >= text_pt(last) && cell_w(next) >= cell_w(last)
+        assert mark_w(next) >= mark_w(last) && tray_icon_w(next) >= tray_icon_w(last) && badge_w(next) >= badge_w(last)
+        last = next
+    }
+    assert icon_w(last) == 44.0 && text_pt(last) == 19.0
+}
+
+test "sliders reach both ends and every value is where it was left" {
+    for size in all_sizes() {
+        let (lo, hi, step) = limits(size)
+        assert at_ratio(size, 0.0) == lo && at_ratio(size, 1.0) == hi
+        let n = lo
+        while n <= hi {
+            let p = resized(Prefs {}, size, n)
+            assert size_of(p, size) == n && at_ratio(size, ratio_of(p, size)) == n
+            n += step
+        }
+    }
+}
+test "unread badges only keep a creature awake if you ask for it" {
+    let s = State { apps: [pin("a")], lively: false }
+    s.apps[0].badge_rev = 3
+    assert face_of(s, 0).mood == .Asleep
+    s.prefs = Prefs { unread: true, color: false }
+    assert face_of(s, 0) == Face { mood: .Awake, grey: true }
+}
