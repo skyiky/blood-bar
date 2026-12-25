@@ -22,6 +22,8 @@ Creatures sleep until you use them. The one in use is crimson, blinks and watche
 
 A crimson mark is the active app. A dark red button wants attention. A button that fills from the left shows progress, in crimson if it failed. Badges sit on the icon's corner, even if they're turned off in Windows. The bar hides while a fullscreen app is in front.
 
+The window title is off at first. Turned on in the preferences, it's next to the apps: what the window in use shows, such as a page or a file, and then where it belongs. The app's name is left out, as its creature already tells. A crimson dot means unsaved changes.
+
 The bar is one piece of dark glass that gets lighter towards the bottom and ends in a lit rim. A small gap with a soft shadow separates it from the windows below. Its sides lean in from the corners of the screen to the rounded lower corners. Blood that lands there shines through in red until it dries.
 
 ## The box
@@ -103,6 +105,7 @@ shot request
 | `view.blood` | The bar, previews and menus |
 | `prefs.blood` | Preferences: limits, saving and the panel |
 | `blood.blood` | The blood that follows the mouse: how it moves, and drawing it as small squares |
+| `caption.blood` | The text about the window in use |
 | `glass.blood` | The glass the bar is made of: its light, its rim and corners, its shadow, and the red of the blood |
 | `prompt.blood` | The box and its panel: finding apps, recent sessions and the answer |
 | `talk.blood` | What the box does with a choice or a question |

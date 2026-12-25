@@ -60,7 +60,7 @@ fn scan(mut s: State) needs { Win, Native } {
     // Windows can leave a window that was just minimized in front.
     if Win.is_iconic(s.active) != 0 { s.active = 0 }
     s.active_app = app_of(s.apps, s.active)
-    s.active_title = if s.active_app is .Some(_) { title_of(s.active) } else { "" }
+    s.caption = if s.active_app is .Some(i) { caption_of(title_of(s.active), s.apps[i].name) } else { Caption {} }
     loop {
         let flashed = Native.take_flash()
         if flashed == 0 { break }

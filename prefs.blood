@@ -11,7 +11,8 @@ namespace bar
     motion: bool = true
     /// Keeps a creature awake while its app has a badge.
     unread: bool = false
-    title: bool = true
+    /// Off, because the window mostly shows its title itself.
+    title: bool = false
     /// Blood drips from the pointer over the bar.
     drip: bool = true
     /// The Windows key opens the prompt instead of Windows' Start.

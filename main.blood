@@ -84,7 +84,7 @@ struct State {
     known: Vec<Known> = []
     active: u64 = 0
     active_app: Option<u64> = .None
-    active_title: str = ""
+    caption: Caption = Caption {}
     clock: str = ""
     status: Status = Status {}
     volume_ticks: u64 = 0

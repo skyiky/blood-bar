@@ -192,7 +192,7 @@ test "eyes follow the pointer" {
 }
 
 test "preferences survive saving, and bad values are ignored" {
-    let p = Prefs { height: 40, spacing: 12, color: false, unread: true, title: false }
+    let p = Prefs { height: 40, spacing: 12, color: false, unread: true, title: true }
     assert parse_prefs(prefs_text(p)) == p
     assert parse_prefs("") == Prefs {}
     assert parse_prefs("height=abc\nnonsense\ntitle=shown\ntray=off\ncolor=maybe\nicon=40\n") == Prefs {}
@@ -846,4 +846,28 @@ test "the shadow follows the bar's shape and stays off it" {
     assert dark[0] == 0.0 && dark[1] == 0.0
     // Darkest right at the edge, next to a leaning side too, and gone further away.
     assert dark[2] > 0.35 && dark[3] > 0.2 && dark[4] < 0.15 && dark[5] == 0.0
+}
+
+fn said(title: str, app: str) -> str { let c = caption_of(title, app); "${if c.unsaved { "*" } else { "" }}${c.main}/${c.more}" }
+
+test "the caption leaves out what the creature already says" {
+    assert said("Optical Materiality Lab \u{2014} Liquid Bevel & Physical E-Ink - Google Chrome", "Google Chrome") == "Optical Materiality Lab/Liquid Bevel & Physical E-Ink"
+    assert said("*notes.txt - Notepad", "Notepad") == "*notes.txt/"
+    assert said("\u{25CF} main.blood - blood-bar - Visual Studio Code", "Visual Studio Code") == "*main.blood/blood-bar"
+    assert said("News and 3 more pages - Personal - Microsoft\u{200B} Edge", "Microsoft Edge") == "News/"
+    assert said("OC | Style feedback", "Terminal") == "Style feedback/OpenCode"
+    assert said("D:\\source\\blood-bar", "Terminal") == "blood-bar/D:\\source"
+    // Without anything else, the app's name is all there is to say.
+    assert said("Settings", "Settings") == "Settings/" && said("", "Calculator") == "Calculator/"
+    // Hyphens inside words, and names that only look like the app's, stay.
+    assert said("e-mail follow-up - Q3 - Outlook", "Outlook (new)") == "e-mail follow-up/Q3"
+}
+
+test "the caption never takes more than its space, and drops the second part before cutting the first" {
+    let c = Caption { main: "twelve chars", more: "and quite a bit more" }
+    assert fit_caption(c, 40) == (12, 20) && fit_caption(c, 30) == (12, 16) && fit_caption(c, 20) == (12, 0) && fit_caption(c, 8) == (8, 0)
+    for cols in 1..60u64 {
+        let (a, b) = fit_caption(c, cols)
+        assert a + b + if b > 0 { CAPTION_GAP } else { 0 } <= cols
+    }
 }

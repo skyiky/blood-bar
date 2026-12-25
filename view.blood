@@ -305,7 +305,6 @@ fn draw_bar(s: State, mut v: ui.View<Msg>) {
 fn draw_strip(s: State, mut v: ui.View<Msg>) {
     let cell = v.style(ui.Style { hover_bg: .Some(touched()), corners: .Sharp })
     let text = v.style(ui.Style { color: .Some(paper()), font: bar_font(s.prefs) })
-    let title = v.style(ui.Style { color: .Some(quiet()), font: bar_font(s.prefs) })
     let marks = ui.Font.sized(mark_w(s.prefs), GLYPHS)
     let count = s.apps.len()
     let gap = scaled(s.prefs, 16)
@@ -324,7 +323,7 @@ fn draw_strip(s: State, mut v: ui.View<Msg>) {
             v.spacer("mid", .Fixed(gap), .Fixed(1.0))
             // As wide as the space before the box, which stays put when the title changes.
             v.row("window", ui.Box { w: .Fixed(std.num.max(0.0, box_x - apps_end(s))), h: .Fill, align: .Center }) { mut v =>
-                if s.prefs.title && room > 60.0 { v.text("title", clip(s.active_title, (room / (text_pt(s.prefs) * LETTER)).to_u64()), title) }
+                if s.prefs.title { draw_caption(s.caption, room, s.prefs, mut v) }
             }
             draw_prompt_box(s, box_w, mut v)
             v.space()

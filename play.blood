@@ -47,6 +47,8 @@ fn play_step(mut s: State, mut r: ui.app.Runner<Pane, Msg>, line: str) -> bool n
             poke(s, mut r, ui.engine.EV_MOVE, x, y)
             if what == "click" { poke(s, mut r, ui.engine.EV_DOWN, x, y); poke(s, mut r, ui.engine.EV_UP, x, y) }
         }
+        // An app's name and a window's title, as in `title Notepad = notes.txt - Notepad`.
+        "title" => { let half = rest.split(" = "); if half.len() > 1 { s.caption = caption_of(half[1], half[0]) } }
         // In points from the bar's top left corner.
         "splash" => splash(mut s.blood, (whole(part[1]).to_f32(), whole(part[2]).to_f32()), basin_of(s).k)
         "stop" => stop(mut s.ask)

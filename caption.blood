@@ -1,0 +1,122 @@
+/// What the bar says about the window in use: its title, without the app's name, which the creature already
+/// tells. What the window shows is bright, the rest is dim, and what doesn't fit fades out.
+namespace bar
+
+/// Letters between the two parts, how many have to fit for the second one to be shown, and how many fade.
+const CAPTION_GAP: u64 = 2
+const MORE_MIN: u64 = 10
+const FADE: u64 = 5
+const MAIN_INK: u32 = 0xd2d2d6
+const MORE_INK: u32 = 0x77777d
+
+struct Caption {
+    /// What the window shows, such as a page or a file.
+    main: str = ""
+    more: str = ""
+    /// The title is marked as changed but not saved.
+    unsaved: bool = false
+}
+
+fn is_name_of(app: str, part: str) -> bool {
+    let (a, b) = (std.text.lower(part), std.text.lower(app))
+    a.len() > 2 && !b.is_empty() && (b.contains(a) || a.contains(b))
+}
+
+/// Edge counts the other tabs in its title, as in `News and 3 more pages`.
+fn without_count(part: str) -> str {
+    let words = part.split(" ")
+    let n = words.len()
+    if n < 5 || words[n - 2] != "more" || words[n - 4] != "and" || !words[n - 1].starts_with("page") { return part.clone() }
+    let out = ""
+    for i in 0..n - 4 { if i > 0 { out.push(" ") }; out.push(words[i]) }
+    out
+}
+
+fn caption_of(title: str, app: str) -> Caption {
+    // Edge has an invisible letter in its name.
+    let text = std.text.replace(title, "\u{200B}", "").trim().clone()
+    let unsaved = false
+    for mark in ["*", "\u{25CF}"] {
+        if text.starts_with(mark) { unsaved = true; text = text[mark.len()..text.len()].trim().clone() }
+    }
+    for line in [" \u{2013} ", " \u{2014} ", " | ", " \u{B7} ", " \u{2022} "] { text = std.text.replace(text, line, " - ") }
+    let parts: Vec<str> = []
+    for part in text.split(" - ") { if !part.trim().is_empty() { parts.push(part.trim().clone()) } }
+    if parts.is_empty() { return Caption { main: app.clone(), unsaved } }
+
+    if parts.len() > 1 && is_name_of(app, parts[parts.len() - 1]) {
+        let _ = parts.pop() ?? ""
+        if app.contains("Edge") {
+            let last = parts[parts.len() - 1].clone()
+            if parts.len() > 1 && (last == "Personal" || last == "Work" || last.starts_with("Profile ")) { let _ = parts.pop() ?? "" }
+            parts[0] = without_count(parts[0])
+        }
+    }
+    // OpenCode's sessions in a terminal.
+    if parts.len() > 1 && parts[0] == "OC" { parts = parts[1..].to_vec(); parts.push("OpenCode") }
+
+    let main = parts[0].clone()
+    let more = ""
+    let path = main.split("\\")
+    let last = path[path.len() - 1].clone()
+    if path.len() > 1 && path[0].len() == 2 && path[0].ends_with(":") && !last.is_empty() {
+        more = main[0..main.len() - last.len() - 1].clone()
+        main = last
+    }
+    for part in parts[1..] { if !more.is_empty() { more.push(" \u{B7} ") }; more.push(part) }
+    Caption { main, more, unsaved }
+}
+
+/// How many letters of both parts are shown when there's space for `cols`.
+fn fit_caption(c: Caption, cols: u64) -> (u64, u64) {
+    let (main, more) = (letters(c.main), letters(c.more))
+    if main >= cols { return (cols, 0) }
+    let left = cols - main
+    if more == 0 || left < CAPTION_GAP + std.num.min(more, MORE_MIN) { return (main, 0) }
+    (main, std.num.min(more, left - CAPTION_GAP))
+}
+
+/// The width of text with the spaces at its end, which don't count by themselves.
+fn full_width(text: str, font: ui.Font, mut v: ui.View<Msg>) -> f32 { v.measure_text("$text.", font) - v.measure_text(".", font) }
+
+/// Draws `count` letters. If there are more, the last ones fade into the bar.
+fn draw_fading(key: str, text: str, count: u64, tone: u32, font: ui.Font, mut v: ui.View<Msg>) {
+    let plain = v.style(ui.Style { color: .Some(ui.Color.from_rgb(tone, 1.0)), font })
+    if letters(text) <= count { v.text(key, text, plain); return }
+    let bright = count.saturating_sub(FADE)
+    let head = ""
+    let tail: Vec<str> = []
+    let n: u64 = 0
+    for c in text.chars() {
+        if n < bright { std.text.push_scalar(mut head, c) }
+        else if n < count { let one = ""; std.text.push_scalar(mut one, c); tail.push(one) }
+        n += 1
+    }
+    v.row(key, ui.Box { w: .Hug, h: .Hug }) { mut v =>
+        let wide = full_width(head, font, mut v)
+        v.row("head", ui.Box { w: .Fixed(wide), h: .Hug }) { mut v => v.text("t", head, plain) }
+        for i in 0..tail.len() {
+            let one = full_width(tail[i], font, mut v)
+            let ink = blend(tone, 0x0a0a0a, (i + 1).to_f32() / (FADE + 1).to_f32())
+            v.row_ix(i, ui.Box { w: .Fixed(one), h: .Hug }) { mut v => v.text("t", tail[i], v.style(ui.Style { color: .Some(ink), font })) }
+        }
+    }
+}
+
+/// Draws the caption in `room` points.
+fn draw_caption(c: Caption, room: f32, p: Prefs, mut v: ui.View<Msg>) {
+    let letter = text_pt(p) * LETTER
+    let cols = (std.num.max(0.0, room) / letter).to_u64()
+    if cols < MORE_MIN || c.main.is_empty() { return }
+    let (main, more) = fit_caption(c, if c.unsaved { cols - 2 } else { cols })
+    if c.unsaved {
+        let side = scaled(p, 6)
+        v.rect("unsaved", ui.Box { w: .Fixed(side), h: .Fixed(side), style: v.style(ui.Style { bg: .Some(ink()), corners: .Circle }) })
+        v.spacer("after", .Fixed(letter * 2.0 - side), .Fixed(1.0))
+    }
+    draw_fading("main", c.main, main, MAIN_INK, bar_font(p), mut v)
+    if more > 0 {
+        v.spacer("between", .Fixed(letter * CAPTION_GAP.to_f32()), .Fixed(1.0))
+        draw_fading("more", c.more, more, MORE_INK, bar_font(p), mut v)
+    }
+}
