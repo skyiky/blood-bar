@@ -1,0 +1,115 @@
+/// What opens over the screen: previews, menus and the two panels, and when they close again.
+namespace bar
+
+fn show(mut s: State, popup: Popup, stays: bool) {
+    s.panel = .None
+    s.popup = popup
+    s.popup_stays = stays
+    s.sliding = false
+    s.popup_rev += 1
+    s.away_ticks = 0
+    s.popup_id = match popup {
+        .Tip(i) | .Preview(i) | .Menu(i) => s.apps[i].id.clone()
+        _ => ""
+    }
+}
+
+/// Closes whatever is open.
+fn hide(mut s: State) { if !(s.popup is .None) || !(s.panel is .None) { show(mut s, .None, false) } }
+
+/// Points an open popup at its app's new position, or closes it if the app is gone.
+fn follow(mut s: State) {
+    if s.popup_id.is_empty() { return }
+    let at = find_app(s.apps, s.popup_id)
+    let next = match (s.popup, at) {
+        (.Tip(_), .Some(i)) => Popup.Tip(i)
+        (.Preview(_), .Some(i)) => if s.apps[i].tasks.is_empty() { Popup.None } else { Popup.Preview(i) }
+        (.Menu(_), .Some(i)) => Popup.Menu(i)
+        _ => Popup.None
+    }
+    if next is .None { hide(mut s) } else { s.popup = next }
+}
+
+/// Opens previews on hover, and closes the popup when the pointer leaves or clicks elsewhere.
+fn watch_pointer(mut s: State) needs { Native } {
+    let at = Native.pointer(s.bar_hwnd, s.popup_hwnd)
+    // A slider can be dragged past the edge of the panel.
+    let closes = if s.sliding { PRESSED_ESC } else { PRESSED_ELSEWHERE | PRESSED_ESC }
+    if at & closes != 0 { hide(mut s); s.hover_done = true }
+    if at & OVER_BAR == 0 { s.hover = .None }
+
+    if s.hover is .Some(i) && !s.hover_done && s.drag is .None && !s.popup_stays {
+        s.hover_ticks += 1
+        if s.hover_ticks >= HOVER_TICKS || !(s.popup is .None) { show_app(mut s, i) }
+    }
+    if !(s.popup is .None) && !s.popup_stays {
+        let near = at & OVER_POPUP != 0 || s.hover is .Some(_)
+        s.away_ticks = if near { 0 } else { s.away_ticks + 1 }
+        if s.away_ticks >= AWAY_TICKS { hide(mut s) }
+    }
+}
+
+/// Opens a panel, or closes it if it's open.
+fn open_panel(mut s: State, panel: Panel) needs { Win, Native } {
+    let was = s.panel
+    if was is .None { s.behind = Win.foreground() }
+    hide(mut s)
+    s.hover_done = true
+    if was == panel { go_back(s); return }
+    s.panel = panel
+    s.panel_front = false
+    s.focus_in = 3
+    if panel is .Prompt {
+        s.prompt.talking = false
+        clear_prompt(mut s)
+        Native.apps_refresh(launch_px(s).to_u32())
+        start_job(JOB_LIST, list_args())
+    } else {
+        s.quick = Quick { bright: Native.brightness(-1).to_i64() }
+        Native.status(mut s.status)
+        s.since_wifi = 0
+        take_networks(mut s.quick, networks_text(1))
+    }
+}
+
+/// Gives the focus back to the window the panel covered.
+fn go_back(s: State) needs { Win } {
+    if s.panel_hwnd != 0 && s.behind != 0 && Win.foreground() == s.panel_hwnd { let _ = Win.set_foreground(s.behind) }
+}
+
+/// Closes the panel when it loses the focus or something else is clicked, and keeps its networks fresh.
+fn watch_panel(mut s: State, step: i64) needs { Win, Native } {
+    let at = Native.pointer(s.bar_hwnd, s.panel_hwnd)
+    if at & OVER_BAR == 0 { s.hover = .None }
+    let front = Win.foreground()
+    if front == s.panel_hwnd && front != 0 { s.panel_front = true }
+    if at & PRESSED_ESC != 0 { go_back(s); hide(mut s); return }
+    if at & PRESSED_ELSEWHERE != 0 || (s.panel_front && front != 0 && front != s.panel_hwnd && front != s.bar_hwnd) { hide(mut s); return }
+    if !(s.panel is .Quick) { return }
+    if !s.quick.joining.is_empty() {
+        s.quick.ticks += 1
+        if s.quick.ticks > JOIN_TICKS { s.quick.failed = s.quick.joining.clone(); s.quick.joining = "" }
+    }
+    s.since_wifi += step
+    if s.since_wifi < WIFI_MS { return }
+    s.since_wifi = 0
+    take_networks(mut s.quick, networks_text(0))
+}
+
+/// Lists the tray icons below the arrow at `x`. Apps open their menus next to where it is.
+fn open_tray(mut s: State, x: i64) needs { Native } {
+    let open = s.popup is .TrayList(_)
+    hide(mut s)
+    if open || s.tray.is_empty() { return }
+    name_tray(mut s)
+    let w = scaled(s.prefs, 22)
+    for t in s.tray {
+        Native.tray_place(t.key, ((s.left + x.to_f32() - w / 2.0) * s.scale).to_i32(), (s.top * s.scale).to_i32(), (w * s.scale).to_i32(), (whole_h(s) * s.scale).to_i32())
+    }
+    show(mut s, .TrayList(x), true)
+}
+
+fn show_app(mut s: State, i: u64) {
+    let want: Popup = if i >= s.apps.len() { .None } else if s.apps[i].tasks.is_empty() { .Tip(i) } else { .Preview(i) }
+    if s.popup != want { show(mut s, want, false) }
+}

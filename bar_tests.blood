@@ -299,25 +299,25 @@ test "an empty box lists recent sessions, and Tab goes through their folders" {
 test "arrow keys stay inside the list" {
     let p = sample_prompt()
     take_past(mut p, Ask {}, SESSIONS)
-    step_prompt(mut p, 0, -1)
+    step_choice(mut p, p.hits.len(), -1)
     assert p.at is .None
-    step_prompt(mut p, 0, 1)
+    step_choice(mut p, p.hits.len(), 1)
     assert p.at == .Some(0)
-    step_prompt(mut p, 0, 99)
+    step_choice(mut p, p.hits.len(), 99)
     assert p.at == .Some(2)
-    step_prompt(mut p, 0, -99)
+    step_choice(mut p, p.hits.len(), -99)
     assert p.at == .Some(0)
 }
 
 test "a long answer scrolls and stops at both ends" {
     let p = Prompt { talking: true }
-    scroll_reply(mut p, 30, 24.0)
+    scroll_reply(mut p, 30, REPLY_ROWS, 24.0)
     assert p.top == 3
-    scroll_reply(mut p, 30, 9999.0)
-    assert p.top == last_top(30) && p.top == 30 - REPLY_ROWS
-    scroll_reply(mut p, 30, -9999.0)
+    scroll_reply(mut p, 30, REPLY_ROWS, 9999.0)
+    assert p.top == last_top(30, REPLY_ROWS) && p.top == 30 - REPLY_ROWS
+    scroll_reply(mut p, 30, REPLY_ROWS, -9999.0)
     assert p.top == 0
-    step_prompt(mut p, 5, 9)
+    scroll_reply(mut p, 5, REPLY_ROWS, 72.0)
     assert p.top == 0
 }
 
@@ -380,6 +380,7 @@ test "OpenCode's questions reach the user, also from its helpers" {
 test "failures say what went wrong" {
     let a = Ask {}
     begin(mut a, "Hello?", "D:\\source", false)
+    for _ in 0..MOST_TRIES { assert advance(mut a, .Idle, .Failed) is .None && a.stage == .Starting && a.rest > 0 }
     assert advance(mut a, .Idle, .Failed) is .None
     assert a.stage == .Failed && a.error == "OpenCode didn't start."
     begin(mut a, "Hello?", "D:\\source", false)
@@ -415,7 +416,7 @@ test "an app's marks stay clear of its icon and of the line that ends the bar" {
             let s = State { scale, prefs: Prefs { height: h } }
             let (top, between, below) = app_gaps(s)
             assert top * scale >= 2.0 && between * scale >= 2.0 && below * scale >= 2.0 && below >= between
-            assert std.f32.abs(top + icon_w(s.prefs) + between + MARK_H + below + edge_h(s) - bar_h(s.prefs)) * scale <= 0.51
+            assert std.f32.abs(top + icon_w(s.prefs) + between + MARK_H + below - bar_h(s.prefs)) * scale <= 0.51
             h += 2
         }
     }
@@ -542,4 +543,307 @@ test "a click spatters around the pointer, then all of it runs down and dries" {
     let frames: u64 = 0
     while b.flowing && frames < 1000 { bleed(mut b, .None, sample_basin(), 1.0 / 120.0); frames += 1 }
     assert !b.flowing && b.beads.is_empty() && frames < 600
+}
+
+const PERMISSION: str = "data: {\"id\":\"evt_2\",\"created\":1798164036465,\"type\":\"permission.asked\",\"location\":{\"directory\":\"D:\\\\source\"},\"data\":{\"id\":\"per_1\",\"sessionID\":\"ses_1\",\"action\":\"shell\",\"resources\":[\"echo \\\"a b\\\"\",\"echo done\"],\"save\":[\"echo *\",\"echo *\"],\"source\":{\"type\":\"tool\",\"messageID\":\"msg_1\",\"id\":\"tool_1\"}}}"
+const EDIT: str = "data: {\"type\":\"permission.asked\",\"data\":{\"id\":\"per_2\",\"sessionID\":\"ses_1\",\"action\":\"edit\",\"resources\":[\"a.lua\"],\"save\":[\"*\"],\"metadata\":{\"files\":[{\"file\":\"a.lua\",\"patch\":\"Index: a.lua\\n====\\n--- a.lua\\n+++ a.lua\\n@@ -1,2 +1,2 @@\\n same\\n--- old note\\n+new\\n\",\"status\":\"modified\",\"additions\":1,\"deletions\":1}]}}}"
+const FORM: str = "data: {\"id\":\"evt_3\",\"type\":\"form.created\",\"data\":{\"form\":{\"id\":\"frm_1\",\"sessionID\":\"ses_1\",\"title\":\"Questions\",\"metadata\":{\"kind\":\"question\"},\"fields\":[{\"key\":\"q0\",\"title\":\"Drink\",\"description\":\"Tea or coffee?\",\"type\":\"string\",\"options\":[{\"value\":\"Tea\",\"label\":\"Tea\",\"description\":\"Light\"},{\"value\":\"Coffee\",\"label\":\"Coffee\"}],\"custom\":true},{\"key\":\"q1\",\"title\":\"Toppings\",\"type\":\"multiselect\",\"options\":[{\"value\":\"Cream\",\"label\":\"Cream\"},{\"value\":\"Cinnamon\",\"label\":\"Cinnamon\"}],\"custom\":true},{\"key\":\"q2\",\"title\":\"How many?\",\"type\":\"integer\",\"required\":true,\"default\":2}]}}}"
+
+fn waiting_for(line: str) -> Ask {
+    let a = Ask { stage: .Working, id: "ses_1", listening: true }
+    take_event(mut a, line)
+    a
+}
+
+fn text_of_lines(lines: Vec<Line>) -> str {
+    let out = ""
+    for l in lines { out.push("${l.text}|") }
+    out
+}
+
+fn labels(all: Vec<Choice>) -> str {
+    let out = ""
+    for c in all { out.push("${c.label}|") }
+    out
+}
+
+test "a command is shown in full before it's allowed, also the parts OpenCode leaves out" {
+    let a = Ask { stage: .Working, id: "ses_1", listening: true }
+    take_event(mut a, event("session.tool.input.started", ",\"id\":\"tool_1\",\"name\":\"shell\""))
+    take_event(mut a, event("session.tool.input.ended", ",\"id\":\"tool_1\",\"text\":\"{\\\"command\\\": \\\"cd ..; echo \\\\\\\"a b\\\\\\\" ; echo done\\\", \\\"workdir\\\": \\\"C:\\\\\\\\Windows\\\"}\""))
+    take_event(mut a, PERMISSION)
+    let (lines, start) = talk_lines(a)
+    assert start == 0 && text_of_lines(lines) == "Run this command?|cd ..; echo \"a b\" ; echo done|in C:\\Windows|"
+    // Without the whole command, it says that something may be missing.
+    let part = waiting_for(PERMISSION)
+    assert text_of_lines(talk_lines(part).0).contains("echo done|OpenCode may have left parts")
+}
+
+test "a change shows every line it adds and removes" {
+    let a = waiting_for(EDIT)
+    let (lines, _) = talk_lines(a)
+    assert text_of_lines(lines) == "Change this file?|a.lua  +1 -1| same|--- old note|+new|"
+    assert a.needs[0].save.len() == 1 && a.needs[0].save[0] == "any change to any file"
+    assert lines[3].voice == .Cut && lines[4].voice == .Plain && need_label(a.needs[0]) == "Change this file?"
+}
+
+test "permission takes a clear choice, and always takes two" {
+    let a = waiting_for(PERMISSION)
+    assert a.stage == .Waiting && labels(choices_of(a.needs[0], "")) == "Allow once|Always allow|Don't allow|"
+    answer_need(mut a, .Always, "")
+    assert a.stage == .Waiting && a.answer is .None && text_of_lines(talk_lines(a).0).ends_with("in this project:|echo *|")
+    answer_need(mut a, .Always, "")
+    assert a.stage == .Working && need_at(a) is .None
+    let args = advance(mut a, .Done, .Running) ?? ""
+    assert args.contains("sessionID=ses_1") && args.contains("requestID=per_1") && args.ends_with("{\"decision\":\"always\"}")
+    assert advance(mut a, .Running, .Running) is .None && advance(mut a, .Done, .Running) is .None && a.needs.is_empty()
+
+    a = waiting_for(PERMISSION)
+    assert typed_choice(a.needs[0], "use dir") == .Some(0) && typed_choice(a.needs[0], " ") is .None
+    answer_need(mut a, .Refuse, "use \"dir\"\ninstead")
+    let no = advance(mut a, .Done, .Running) ?? ""
+    assert no.ends_with("{\"decision\":\"reject\",\"message\":\"use \\\"dir\\\"\\ninstead\"}")
+    a = waiting_for(PERMISSION)
+    answer_need(mut a, .Refuse, "")
+    let plain = advance(mut a, .Done, .Running) ?? ""
+    assert plain.ends_with("{\"decision\":\"reject\"}")
+}
+
+test "questions are answered one by one and sent together" {
+    let a = waiting_for(FORM)
+    assert need_label(a.needs[0]) == "Tea or coffee?" && labels(choices_of(a.needs[0], "")) == "Tea|Coffee|Skip this question|"
+    answer_need(mut a, .Option(0), "")
+    assert a.needs[0].at == 1 && a.answer is .None && labels(choices_of(a.needs[0], "")) == "Cream|Cinnamon|Skip this question|"
+    answer_need(mut a, .Option(0), "")
+    answer_need(mut a, .Option(1), "")
+    answer_need(mut a, .Option(0), "")
+    answer_need(mut a, .Own, " Honey ")
+    assert labels(choices_of(a.needs[0], "")) == "Cream|Cinnamon|Honey|Next question|"
+    answer_need(mut a, .Next, "")
+    // This one has to be answered, and only takes text.
+    assert choices_of(a.needs[0], "").is_empty() && typed_choice(a.needs[0], "3") == .Some(0)
+    answer_need(mut a, .Own, "3")
+    let args = advance(mut a, .Done, .Running) ?? ""
+    assert args.contains("formID=frm_1") && args.ends_with("{\"answer\":{\"q0\":\"Tea\",\"q1\":[\"Cinnamon\",\"Honey\"],\"q2\":3}}")
+}
+
+test "an answer that isn't taken comes back, and one given in the terminal goes away" {
+    let a = waiting_for(FORM)
+    a.needs[0].at = 2
+    answer_need(mut a, .Own, "many")
+    let args = advance(mut a, .Done, .Running) ?? ""
+    assert args.contains("\"q2\":\"many\"")
+    take_answer(mut a, "{\"message\":\"Expected integer\"}")
+    assert advance(mut a, .Failed, .Running) is .None && a.stage == .Waiting && a.error.contains("Expected integer")
+    take_event(mut a, PERMISSION)
+    assert a.needs.len() == 2 && need_at(a) == .Some(0)
+    take_event(mut a, event("form.replied", ",\"id\":\"frm_1\""))
+    assert a.needs.len() == 1 && a.needs[0].id == "per_1" && a.stage == .Waiting
+    take_event(mut a, event("permission.replied", ",\"requestID\":\"per_1\",\"reply\":\"once\""))
+    assert a.needs.is_empty() && a.stage == .Working
+    take_event(mut a, PERMISSION)
+    take_event(mut a, event("session.execution.interrupted", ""))
+    assert a.stage == .Stopped && a.needs.is_empty()
+}
+
+test "what can't be answered here is left to the terminal" {
+    let odd = waiting_for("data: {\"type\":\"form.created\",\"data\":{\"form\":{\"id\":\"frm_2\",\"sessionID\":\"ses_1\",\"title\":\"Sign in\",\"fields\":[{\"key\":\"u\",\"type\":\"external\",\"url\":\"https://a.b\"}]}}}")
+    assert odd.stage == .Waiting && odd.needs[0].odd && choices_of(odd.needs[0], "x").is_empty() && need_label(odd.needs[0]) == "Sign in"
+    let later = waiting_for("data: {\"type\":\"form.created\",\"data\":{\"form\":{\"id\":\"frm_3\",\"sessionID\":\"ses_1\",\"title\":\"Setup\",\"fields\":[{\"key\":\"a\",\"type\":\"boolean\"},{\"key\":\"b\",\"type\":\"string\",\"when\":[{\"key\":\"a\",\"op\":\"eq\",\"value\":true}]}]}}}")
+    assert later.needs[0].odd && !later.needs[0].id.is_empty()
+}
+
+test "a new choice starts unchosen, in view, and can't be taken by accident" {
+    let a = waiting_for(PERMISSION)
+    for i in 0..30 { a.lines.push(Line { text: "line $i" }) }
+    let p = Prompt { talking: true, at: .Some(0) }
+    assert meet_need(mut p, a) && p.at is .None && p.need_in == NEED_WAIT
+    let (lines, start) = talk_lines(a)
+    assert start == 31 && p.top <= start && p.top + NEED_ROWS >= std.num.min(lines.len(), start + NEED_ROWS)
+    assert !meet_need(mut p, a)
+    a.needs = []
+    assert meet_need(mut p, a) && p.top == 0
+}
+
+test "only numbers are sent as numbers" {
+    for good in ["0", "3", "-12", "0.5", "10.25"] { assert is_number(good) }
+    for bad in ["", "-", "1.", ".5", "01", "1e5", "3 4", "1.2.3", "x"] { assert !is_number(bad) }
+}
+
+test "Enter alone never allows anything, and typed text can only refuse" {
+    let a = waiting_for(PERMISSION)
+    let n = a.needs[0].clone()
+    let p = Prompt { talking: true }
+    let _ = meet_need(mut p, a)
+    for _ in 0..3 { assert enter_takes(mut p, n) is .None && p.at is .None }
+    // Typed before the request came up: the first Enter shows what it would do, the second does it.
+    p.query = "no, don't do that"
+    assert labels(choices_of(n, p.query)) == "Don't allow, and say this|"
+    assert enter_takes(mut p, n) is .None && p.at == .Some(0)
+    let k = enter_takes(mut p, n) ?? 9
+    assert choices_of(n, p.query)[k].pick is .Refuse
+    // The same after "always" was pressed once.
+    answer_need(mut a, .Always, "")
+    assert labels(choices_of(a.needs[0], "wait")) == "Don't allow, and say this|"
+    // Going there with the arrows does choose it.
+    p = Prompt { talking: true }
+    step_choice(mut p, 3, 1)
+    assert enter_takes(mut p, n) == .Some(0) && choices_of(n, "")[0].pick is .Once
+}
+
+/// A permission event the way the list of waiting requests has it.
+fn listed(line: str) -> str {
+    let part = line.split("\"data\":")
+    let body = part[1].clone()
+    "{\"data\":[${body[0..body.len() - 1]}]}"
+}
+
+/// Goes through what's asked to catch up, up to and including the request that contains `last`.
+fn catch_up(mut a: Ask, answers: Vec<(str, str)>, last: str) {
+    take_event(mut a, "data: {\"type\":\"server.connected\",\"data\":{}}")
+    for _ in 0..12 {
+        let args = advance(mut a, .Done, .Running) ?? ""
+        for it in answers { if args.contains(it.0) { take_answer(mut a, it.1) } }
+        if args.contains(last) || args.is_empty() { return }
+    }
+}
+
+test "a restarted bar follows the question again and finds what's waiting" {
+    let before = waiting_for(PERMISSION)
+    before.dir = "D:\\source"
+    before.question = "Tidy up\nplease"
+    let a = resume(ask_text(before))
+    assert a.id == "ses_1" && a.dir == "D:\\source" && a.question == "Tidy up \u{B7} please" && is_live(a) && a.behind
+    assert resume("").stage is .None && ask_text(Ask {}).is_empty()
+
+    let message = "{\"type\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"On it\"},{\"type\":\"tool\",\"id\":\"tool_1\",\"state\":{\"status\":\"running\",\"input\":{\"command\":\"cd ..; echo done\"}}}]}"
+    let other = std.text.replace(std.text.replace(listed(EDIT), "ses_1", "ses_other"), "per_2", "per_9")
+    catch_up(mut a, [("parentID=ses_1", "{\"data\":[{\"id\":\"ses_kid\"}]}"), ("/api/permission/request?location%5Bdirectory%5D=D%3A%5Csource", listed(PERMISSION)), ("session.message.list", "{\"data\":[$message]}"), ("session.active", "{\"data\":{\"ses_1\":{\"type\":\"running\"}}}")], "session.active")
+    assert advance(mut a, .Done, .Running) is .None && a.stage == .Waiting && a.needs.len() == 1 && a.tries == 0
+    // The list only has parts of the command, and the message has all of it.
+    assert text_of_lines(talk_lines(a).0) == "Run this command?|cd ..; echo done|" && !a.needs[0].short
+    a.sending = .Permissions
+    take_answer(mut a, other)
+    assert a.needs.is_empty() && a.stage == .Working
+}
+
+test "a helper's command is looked up in full" {
+    let a = waiting_for(PERMISSION)
+    a.needs[0].session = "ses_kid"
+    let args = advance(mut a, .Idle, .Running) ?? ""
+    assert args.contains("session.message.get") && args.contains("sessionID=ses_kid") && args.contains("messageID=msg_1")
+    take_answer(mut a, "{\"data\":{\"type\":\"assistant\",\"content\":[{\"type\":\"tool\",\"id\":\"tool_1\",\"state\":{\"status\":\"running\",\"input\":{\"command\":\"cd ..; echo done\",\"workdir\":\"C:\\\\\"}}}]}}")
+    assert text_of_lines(talk_lines(a).0) == "Run this command?|cd ..; echo done|in C:\\|"
+    assert advance(mut a, .Done, .Running) is .None
+}
+
+test "a lost connection is tried again, and what ended meanwhile is shown" {
+    let a = waiting_for(PERMISSION)
+    a.needs[0].short = false
+    assert advance(mut a, .Done, .Done) is .None && a.stage == .Waiting && a.behind && a.rest == REST && !a.listening
+    catch_up(mut a, [("/api/permission/request", "{\"data\":[]}"), ("session.message.list", "{\"data\":[{\"type\":\"assistant\",\"content\":[{\"type\":\"tool\",\"id\":\"t\"},{\"type\":\"text\",\"text\":\"All done.\"}]}]}"), ("session.active", "{\"data\":{\"ses_10\":{\"type\":\"running\"}}}"), ("session.get", "{\"data\":{\"id\":\"ses_1\",\"outcome\":\"succeeded\"}}")], "session.get")
+    let _ = advance(mut a, .Done, .Running)
+    assert a.stage == .Done && a.reply == "All done." && a.needs.is_empty() && !a.seen
+    // Answered elsewhere while an older list was still on its way.
+    a = waiting_for(PERMISSION)
+    take_event(mut a, event("permission.replied", ",\"requestID\":\"per_1\""))
+    a.sending = .Permissions
+    take_answer(mut a, listed(PERMISSION))
+    assert a.needs.is_empty()
+    for i in 0..MOST_TRIES + 1 { let _ = advance(mut a, .Failed, .Failed) }
+    assert a.stage == .Failed && a.error.starts_with("Lost touch")
+}
+
+fn kid_event(kind: str) -> str { "data: {\"type\":\"$kind\",\"data\":{\"sessionID\":\"ses_kid\",\"parentID\":\"ses_1\"}}" }
+
+test "an answer isn't ready while a helper still works" {
+    let a = Ask { stage: .Working, id: "ses_1", listening: true }
+    take_event(mut a, kid_event("session.created"))
+    take_event(mut a, kid_event("session.execution.started"))
+    take_event(mut a, event("session.text.ended", ",\"text\":\"The helper is on it.\""))
+    take_event(mut a, event("session.execution.succeeded", ""))
+    assert a.stage == .Working && stage_label(a) == "Working with a helper" && a.reply == "The helper is on it."
+    // What the helper asks for still arrives.
+    take_event(mut a, std.text.replace(PERMISSION, "\"ses_1\"", "\"ses_kid\""))
+    a.needs[0].short = false
+    assert a.stage == .Waiting && a.needs[0].session == "ses_kid"
+    take_event(mut a, std.text.replace(event("permission.replied", ",\"requestID\":\"per_1\""), "ses_1", "ses_kid"))
+    assert (advance(mut a, .Done, .Running) ?? "").contains("session.active")
+    take_answer(mut a, "{\"data\":{\"ses_kid\":{\"type\":\"running\"}}}")
+    assert advance(mut a, .Done, .Running) is .None && is_live(a)
+    // The session goes on with the helper's result, and only then it's done.
+    take_event(mut a, kid_event("session.execution.succeeded"))
+    take_event(mut a, event("session.execution.started", ""))
+    assert (advance(mut a, .Done, .Running) ?? "").contains("session.active")
+    take_answer(mut a, "{\"data\":{\"ses_1\":{\"type\":\"running\"}}}")
+    assert advance(mut a, .Done, .Running) is .None && stage_label(a) == "Writing"
+    take_event(mut a, event("session.execution.succeeded", ""))
+    assert a.stage == .Done
+
+    // Stop ends helpers too, and what they asked for goes with them.
+    a = Ask { stage: .Working, id: "ses_1", listening: true, kids: ["ses_kid"], helpers: ["ses_kid"], idle: true }
+    take_event(mut a, std.text.replace(PERMISSION, "\"ses_1\"", "\"ses_kid\""))
+    a.needs[0].short = false
+    stop(mut a)
+    assert (advance(mut a, .Idle, .Running) ?? "").contains("session.interrupt\n--param\nsessionID=ses_kid")
+    assert (advance(mut a, .Done, .Running) ?? "").contains("session.interrupt\n--param\nsessionID=ses_1")
+    take_event(mut a, kid_event("session.execution.interrupted"))
+    assert a.needs.is_empty() && a.helpers.is_empty() && a.missed == .Running
+}
+
+fn plain_glass() -> Glass {
+    let g = Glass { w: 1920, h: 45, cut: cut_of(45.0, 24.0, 20.0), px: std.Vec.filled<u8>(1920 * 45 * 4, 0) }
+    polish(mut g, [], 1.5, 1.0, 0, 1920, 0)
+    g
+}
+
+fn shade(g: Glass, x: u64, y: u64) -> u8 { g.px[(y * g.w + x) * 4] }
+fn alpha_at(g: Glass, x: u64, y: u64) -> u8 { g.px[(y * g.w + x) * 4 + 3] }
+
+test "the glass starts in the bar's own color and gets lighter down to its rim" {
+    let g = plain_glass()
+    for x in [60u64, 500, 960, 1859] {
+        assert shade(g, x, 0) <= 11
+        for y in 1..44u64 { assert shade(g, x, y) >= shade(g, x, y - 1) && alpha_at(g, x, y) == 255 }
+        assert shade(g, x, 43) > 70
+    }
+}
+
+test "the bar's sides lean in from the screen's corners, the same on both ends" {
+    let g = plain_glass()
+    let before: u64 = 0
+    for y in 0..45u64 {
+        let start: u64 = 0
+        while alpha_at(g, start, y) < 128 { start += 1 }
+        assert start >= before && start <= before + 7
+        before = start
+        for x in 0..960u64 { assert alpha_at(g, x, y) == alpha_at(g, 1919 - x, y) && shade(g, x, y) == shade(g, 1919 - x, y) }
+    }
+    // The rounding takes a little more than the leaning side alone.
+    assert alpha_at(g, 0, 0) > 100 && before > 24 && before < 36
+}
+
+test "blood reddens only the glass around it, and the glass ends up as it was" {
+    let g = plain_glass()
+    let clean = g.px.clone()
+    let b = Blood {}
+    splash(mut b, (300.0, 20.0), 1.0)
+    for _ in 0..60 { bleed(mut b, .None, sample_basin(), 1.0 / 120.0) }
+    let (from, to) = reddened(b.soaked, 1.5, 1920)
+    assert from > 0 && from < 300 && to > 300 && to < 900
+    polish(mut g, b.soaked, 1.5, 1.0, 0, 1920, 23)
+    assert g.px != clean
+    for x in 0..1920u64 { if x < from || x >= to { assert shade(g, x, 44) == clean[(44 * 1920 + x) * 4] } }
+    polish(mut g, [], 1.5, 1.0, from, to, 23)
+    assert g.px == clean
+}
+
+test "the shadow follows the bar's shape and stays off it" {
+    let cut = cut_of(45.0, 24.0, 20.0)
+    let at = [(500.0f32, 2.0f32), (30.0f32, 30.0f32), (500.0f32, -0.5f32), (4.0f32, 30.0f32), (500.0f32, -9.0f32), (500.0f32, -18.0f32)]
+    let dark: Vec<f32> = []
+    for p in at { dark.push(shadow(to_edge(cut, p.0, p.1).0, 18.0)) }
+    assert dark[0] == 0.0 && dark[1] == 0.0
+    // Darkest right at the edge, next to a leaning side too, and gone further away.
+    assert dark[2] > 0.35 && dark[3] > 0.2 && dark[4] < 0.15 && dark[5] == 0.0
 }

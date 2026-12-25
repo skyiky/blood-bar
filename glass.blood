@@ -1,0 +1,209 @@
+/// What makes the bar one piece of dark glass: towards the bottom it slowly gets lighter, and it ends in
+/// a lit rim that follows the bar's shape. Blood that lands there shines through in red for a while.
+namespace bar
+
+/// The rim's height, compared to the bar.
+const EDGE_SHARE: f32 = 0.07
+/// How far up the light reaches, in points for a bar at full size.
+const REACH_UP: f32 = 22.0
+/// The bar's color where no light reaches.
+const DARK: f32 = 10.0
+/// How far the lower corners are from the sides of the screen, and their radius, in points for a bar at
+/// full size.
+const LEAN: f32 = 24.0
+const CORNER: f32 = 20.0
+/// The space between the bar and the windows below, in points for a bar at full size.
+const GAP: f32 = 5.0
+/// How dark the shadow is right next to the bar. It ends where the windows start, so the bar doesn't seem
+/// to lie on them.
+const SHADE: f32 = 0.43
+/// How far the red spreads to the sides, in squares of blood.
+const GLOW: f32 = 2.5
+
+/// The picture of the bar, and the columns that were red when it was drawn.
+struct Glass {
+    image: ui.ImageId = ui.ImageId.none()
+    px: Vec<u8> = []
+    w: u64 = 0
+    h: u64 = 0
+    cut: Cut = Cut {}
+    from: u64 = 0
+    to: u64 = 0
+}
+
+fn bump(x: f32, at: f32, wide: f32) -> f32 { let d = (x - at) / wide; std.f32.exp(0.0 - d * d) }
+
+fn mix(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+
+/// The rim's light at `d` pixels from the bar's outline, where `p` is the size of a point.
+fn rim(d: f32, p: f32) -> f32 {
+    // In the middle of a pixel, so the brightest line is never blurred.
+    let line = std.f32.floor(p) + 0.5
+    0.36 * bump(d, line, if d < line { p * 0.8 } else { p * 1.5 })
+}
+
+/// The shape of the bar's ends. The upper corners are the screen's, and the lower ones are further in, so
+/// the sides lean and the angle there is wide. It's rounded too.
+@derive(Copy) struct Cut {
+    tall: f32 = 1.0
+    round: f32 = 0.0
+    /// How much a side faces sideways and down, from 0 to 1.
+    out: f32 = 1.0
+    down: f32 = 0.0
+    /// The middle of the rounding, from the end of the bar. It's as far from the bottom as from the side.
+    middle: f32 = 0.0
+}
+
+fn cut_of(tall: f32, lean: f32, round: f32) -> Cut {
+    let long = std.f32.sqrt(tall * tall + lean * lean)
+    Cut { tall, round, out: tall / long, down: lean / long, middle: (round * long + lean * (tall - round)) / tall }
+}
+
+/// The distance to the outline, below 0 outside of it, and how much the outline faces down there, from 0
+/// to 1. `side` is the distance to the nearer end of the bar and `up` the one to its bottom.
+fn to_edge(c: Cut, side: f32, up: f32) -> (f32, f32) {
+    let (dx, dy) = (side - c.middle, up - c.round)
+    if dx <= 0.0 && dy <= dx * c.down / c.out {
+        let far = std.f32.sqrt(dx * dx + dy * dy)
+        return (c.round - far, if far > 0.0 { 0.0 - dy / far } else { 1.0 })
+    }
+    let lean = side * c.out - (c.tall - up) * c.down
+    if lean < up { (lean, c.down) } else { (up, 1.0) }
+}
+/// The value between two columns.
+fn between(list: Vec<f32>, at: f32) -> f32 {
+    if list.is_empty() { return 0.0 }
+    let last = list.len() - 1
+    let low = std.num.min(last, std.f32.max(0.0, at).to_u64())
+    let t = std.num.clamp(at - low.to_f32(), 0.0, 1.0)
+    mix(list[low], list[std.num.min(last, low + 1)], t)
+}
+
+/// The color of light `l` from 0 to 1, for glass with some blood behind it.
+fn glass_color(l: f32, wet: f32) -> (f32, f32, f32) {
+    let (r, g, b) = (DARK + l * 228.0, DARK + l * 233.0, DARK + l * 245.0)
+    if wet <= 0.0 { return (r, g, b) }
+    let t = std.f32.min(1.0, l * 2.0)
+    (mix(r, mix(70.0, 238.0, t), wet), mix(g, mix(6.0, 47.0, t), wet), mix(b, mix(18.0, 74.0, t), wet))
+}
+
+/// Draws the columns of pixels from `from` to `to`, from the row `top` down. `p` is the size of a point for
+/// a bar at full size.
+fn polish(mut g: Glass, soaked: Vec<f32>, cell_px: f32, p: f32, from: u64, to: u64, top: u64) {
+    let tall = g.h.to_f32()
+    let wide = g.w.to_f32()
+    // For each row: the light of the glass, that of the rim, and how much red there can be.
+    let rows: Vec<(f32, f32, f32)> = []
+    for y in 0..g.h {
+        let up = tall - y.to_f32() - 0.5
+        let near = std.f32.max(0.0, 1.0 - up / (REACH_UP * p))
+        rows.push((0.15 * near * near, rim(up, p), bump(up, 0.0, p * 6.0)))
+    }
+    for x in from..to {
+        let across = x.to_f32() + 0.5
+        let side = std.f32.min(across, wide - across)
+        let shine = 0.66 + 0.34 * bump(across / wide, 0.5, 0.3)
+        let at = across / cell_px - 0.5
+        let wet = std.f32.min(1.0, (between(soaked, at - GLOW) + between(soaked, at) * 2.0 + between(soaked, at + GLOW)) * 0.33)
+        for y in top..g.h {
+            let (light, edge, red_part) = rows[y]
+            let (lit, cover): (f32, f32) = if side > g.cut.middle { (edge, 1.0) } else {
+                let up = tall - y.to_f32() - 0.5
+                let (d, down) = to_edge(g.cut, side, up)
+                // The rim gets weaker on its way up.
+                (rim(std.f32.max(0.0, d), p) * std.f32.sqrt(std.f32.max(0.0, down)) * (1.0 - 0.6 * up / tall), std.num.clamp(d + 0.5, 0.0, 1.0))
+            }
+            let (red, green, blue) = glass_color(light + lit * shine, wet * red_part)
+            let i = (y * g.w + x) * 4
+            g.px[i] = red.to_u32().to_u8()
+            g.px[i + 1] = green.to_u32().to_u8()
+            g.px[i + 2] = blue.to_u32().to_u8()
+            g.px[i + 3] = (cover * 255.0).to_u32().to_u8()
+        }
+    }
+}
+/// The pixels with some red in them, from the first to the one after the last.
+fn reddened(soaked: Vec<f32>, cell_px: f32, w: u64) -> (u64, u64) {
+    let (lo, hi): (Option<u64>, u64) = (.None, 0)
+    for i in 0..soaked.len() {
+        if soaked[i] > 0.0 { if lo is .None { lo = .Some(i) }; hi = i }
+    }
+    let .Some(first) = lo else { return (0, 0) }
+    ((std.f32.max(0.0, first.to_f32() - GLOW - 1.5) * cell_px).to_u64(), std.num.min(w, ((hi.to_f32() + GLOW + 2.5) * cell_px).to_u64() + 1))
+}
+
+/// The space below the bar, a whole number of pixels.
+fn gap_h(s: State) -> f32 { std.f32.round(GAP * basin_of(s).k * s.scale) / s.scale }
+
+/// The shape of the bar's ends, where a point is `scale` long.
+fn ends(s: State, scale: f32) -> Cut {
+    let k = basin_of(s).k * scale
+    cut_of(whole_h(s) * scale, LEAN * k, CORNER * k)
+}
+
+/// Draws the glass again where it changed. Returns whether there's a new picture.
+fn refresh_glass(mut s: State, mut w: ui.Window, flowed: bool) -> bool needs { ui.WindowHost } {
+    let basin = basin_of(s)
+    let wide = std.f32.round(s.width * s.scale).to_u64()
+    let tall = std.f32.round(whole_h(s) * s.scale).to_u64()
+    if wide == 0 { return false }
+    let fresh = s.glass.image.is_none() || s.glass.w != wide || s.glass.h != tall
+    if !fresh && !flowed { return false }
+    if fresh { s.glass.w = wide; s.glass.h = tall; s.glass.cut = ends(s, s.scale); s.glass.px = std.Vec.filled<u8>(wide * tall * 4, 0) }
+    let cell_px = basin.cell * s.scale
+    let p = basin.k * s.scale
+    let (from, to) = reddened(s.blood.soaked, cell_px, wide)
+    let (first, last) = if fresh { (0u64, wide) }
+        else if s.glass.to == 0 { (from, to) }
+        else if to == 0 { (s.glass.from, s.glass.to) }
+        else { (std.num.min(from, s.glass.from), std.num.max(to, s.glass.to)) }
+    s.glass.from = from
+    s.glass.to = to
+    if last <= first { return false }
+    // Nothing above the light ever changes.
+    polish(mut s.glass, s.blood.soaked, cell_px, p, first, last, if fresh { 0 } else { tall.saturating_sub((REACH_UP * p).to_u64()) })
+    s.glass.image = w.replace_image(s.glass.image, s.glass.px, wide, tall)
+    true
+}
+
+fn draw_glass(s: State, mut v: ui.View<Msg>) {
+    if s.glass.image.is_none() { return }
+    v.col("glass", ui.Box { w: .Fixed(s.width), h: .Fill }) { mut v => v.image("bar", ui.Size { w: s.width, h: whole_h(s) }, s.glass.image) }
+}
+
+/// The shadow's picture, drawn when the bar's size changes.
+struct Shade { image: ui.ImageId = ui.ImageId.none(), w: u64 = 0, h: u64 = 0 }
+
+/// How dark the shadow is, from 0 to 1, at `d` from the bar's outline, which is below 0 outside. `far` is
+/// where it ends. There's none on the bar itself.
+fn shadow(d: f32, far: f32) -> f32 {
+    let left = std.num.clamp(1.0 + d / far, 0.0, 1.0)
+    SHADE * left * left * std.num.clamp(0.5 - d, 0.0, 1.0)
+}
+
+/// Draws the shadow again if the bar's size changed. Returns whether there's a new picture.
+fn refresh_shade(mut s: State, mut w: ui.Window) -> bool needs { ui.WindowHost } {
+    let bar = std.f32.round(whole_h(s) * s.scale)
+    let far = std.f32.round(gap_h(s) * s.scale)
+    let wide = std.f32.round(s.width * s.scale).to_u64()
+    let tall = (bar + far).to_u64()
+    if wide == 0 || (!s.shade.image.is_none() && s.shade.w == wide && s.shade.h == tall) { return false }
+    let cut = ends(s, s.scale)
+    let px = std.Vec.filled<u8>(wide * tall * 4, 0)
+    for y in 0..tall {
+        let up = bar - y.to_f32() - 0.5
+        for x in 0..wide {
+            let across = x.to_f32() + 0.5
+            let (d, _) = to_edge(cut, std.f32.min(across, wide.to_f32() - across), up)
+            px[(y * wide + x) * 4 + 3] = (shadow(d, far) * 255.0).to_u32().to_u8()
+        }
+    }
+    s.shade = Shade { image: w.replace_image(s.shade.image, px, wide, tall), w: wide, h: tall }
+    true
+}
+
+fn draw_shade(s: State, mut v: ui.View<Msg>) {
+    v.col("shade", ui.Box { h: .Fill }) { mut v =>
+        if !s.shade.image.is_none() { v.image("shadow", ui.Size { w: s.width, h: s.shade.h.to_f32() / s.scale }, s.shade.image) }
+    }
+}

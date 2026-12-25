@@ -97,13 +97,16 @@ fn with_toggle(p: Prefs, t: Toggle, on: bool) -> Prefs {
 /// A length that is `full` points at full size, rounded to even points.
 fn scaled(p: Prefs, full: i64) -> f32 { ((full * p.height + FULL_SIZE) / (FULL_SIZE * 2) * 2).to_f32() }
 
+/// Without the rim below.
 fn bar_h(p: Prefs) -> f32 { p.height.to_f32() }
 fn icon_w(p: Prefs) -> f32 { std.num.min(p.height * 5 / 7 / 2 * 2, p.height - ICON_MARGIN).to_f32() }
 fn cell_w(p: Prefs) -> f32 { icon_w(p) + scaled(p, p.spacing) }
 /// Task View, a little smaller than the app icons.
 fn mark_w(p: Prefs) -> f32 { std.f32.round(icon_w(p) * 7.0 / 18.0) * 2.0 }
+/// The room at both ends of the bar, whose sides lean in.
+fn end_w(p: Prefs) -> f32 { scaled(p, 20) }
 /// Where the first app button starts: after Task View and a gap.
-fn apps_x(p: Prefs) -> f32 { cell_w(p) + scaled(p, 10) }
+fn apps_x(p: Prefs) -> f32 { end_w(p) + cell_w(p) + scaled(p, 10) }
 fn text_pt(p: Prefs) -> f32 { std.num.max(10, (p.height * 13 + FULL_SIZE / 2) / FULL_SIZE).to_f32() }
 fn badge_w(p: Prefs) -> f32 { std.f32.max(10.0, scaled(p, 12)) }
 

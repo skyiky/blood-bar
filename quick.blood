@@ -196,3 +196,24 @@ fn draw_quick_panel(s: State, mut v: ui.View<Msg>) {
     draw_link("network", "Network settings", .Open(.Network), mut v)
     draw_link("windows", "Windows quick settings", .Key(KEY_A), mut v)
 }
+
+/// Answers a click on a network: joins it, or opens its row for a password or to disconnect.
+fn press_net(mut s: State, name: str) needs { Win, Native } {
+    let .Some(i) = find_net(s.quick, name) else { return }
+    let n = s.quick.nets[i]
+    let refused = s.quick.failed == name
+    let kind = n.kind
+    if !n.on && kind is .Other && (!n.saved || refused) { hide(mut s); Native.open(std.bytes.of_str("ms-availablenetworks:")); return }
+    if !n.on && n.saved && !refused { join_net(mut s, name, ""); return }
+    s.quick.open = if s.quick.open == name { "" } else { name.clone() }
+    s.quick.password = ""
+    if !n.on && kind is .Key { s.focus_in = 2 }
+}
+
+fn join_net(mut s: State, name: str, password: str) needs { Native } {
+    let e = Native.wifi_join(std.bytes.of_str(name), std.bytes.of_str(password))
+    s.quick.joining = if e == 0 { name.clone() } else { "" }
+    s.quick.failed = if e == 0 { "" } else { name.clone() }
+    s.quick.ticks = 0
+    if e == 0 { s.quick.open = ""; s.quick.password = "" }
+}

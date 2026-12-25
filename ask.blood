@@ -1,13 +1,18 @@
 /// Asking OpenCode something: what's sent, what comes back, and how the answer is laid out.
 ///
 /// `opencode api` does the talking, one run per request. Another run listens for events, but only
-/// while there's an answer to wait for.
+/// while there's an answer to wait for. If that breaks off, or the bar was restarted, it asks for what it
+/// missed.
 namespace bar
 
 /// What the background programs are for.
 const JOB_LIST: u32 = 0
 const JOB_SEND: u32 = 1
 const JOB_LISTEN: u32 = 2
+
+/// How often to try again after losing touch. Each time waits longer, counted in turns of 250 ms.
+const MOST_TRIES: u64 = 5
+const REST: u64 = 4
 
 const LINE_H: f32 = 18.0
 /// The width of a letter, for each point of text size.
@@ -19,9 +24,11 @@ const LETTER: f32 = 0.586
 /// Where an answer is. `Waiting` needs the user, for a permission or a question.
 @derive(Copy, Eq) enum Stage { None, Starting, Working, Waiting, Done, Stopped, Failed }
 
-@derive(Copy, Eq) enum Sending { None, Session, Prompt, Stop }
+/// What the request being sent is for. `Kids` and those after it catch up on what was missed, in that order.
+@derive(Copy, Eq) enum Sending { None, Session, Prompt, Stop, Answer, Command, Kids, Permissions, Forms, Reply, Running, Outcome }
 
-@derive(Copy, Eq) enum Voice { Plain, Strong, Code }
+/// `Cut` is for what a change removes, and for warnings.
+@derive(Copy, Eq) enum Voice { Plain, Strong, Code, Cut }
 
 /// A line of the answer, cut to fit.
 struct Line { text: str, voice: Voice = .Plain }
@@ -44,6 +51,27 @@ struct Ask {
     listening: bool = false
     /// Sessions this one started. Their questions are the user's to answer too.
     kids: Vec<str> = []
+    /// Those still running. They go on after the session has written its answer, which then goes on too.
+    helpers: Vec<str> = []
+    /// Sessions to stop, the last one first.
+    stops: Vec<str> = []
+    /// What it needs from the user, the oldest first, and the commands it's about to run.
+    needs: Vec<Need> = []
+    calls: Vec<ShellCall> = []
+    /// An answer to send, with the ID of what it answers.
+    answer: Option<(str, str)> = .None
+    answering: str = ""
+    /// What's answered, because a list asked for before that may still have it.
+    gone: Vec<str> = []
+    /// Events were missed, and what to ask next because of that.
+    behind: bool = false
+    missed: Sending = .None
+    /// Connections lost in a row, and the turns until the next one is tried.
+    tries: u64 = 0
+    rest: u64 = 0
+    /// OpenCode said the session isn't running, and how it ended.
+    idle: bool = false
+    outcome: str = ""
     /// The last thing a program printed that wasn't an answer, such as an error.
     said: str = ""
     /// The answer has been on screen since it was finished.
@@ -56,12 +84,21 @@ struct Past { id: str, title: str, dir: str }
 @derive(std.Json) struct Place { directory: str = "" }
 @derive(std.Json) struct NewSession { location: Place }
 @derive(std.Json) struct NewPrompt { text: str }
-@derive(std.Json) struct SessionInfo { id: str = "", title: str = "", location: Place = Place {} }
+@derive(std.Json) struct SessionInfo { id: str = "", title: str = "", outcome: str = "", location: Place = Place {} }
 @derive(std.Json) struct OneSession { data: SessionInfo = SessionInfo {} }
 @derive(std.Json) struct SessionList { data: Vec<SessionInfo> = [] }
+/// A message, read twice: for what was written, and for the commands it runs.
+@derive(std.Json) struct TextPart { type: str = "", text: str = "" }
+@derive(std.Json) struct TextMessage { type: str = "", content: Vec<TextPart> = [] }
+@derive(std.Json) struct TextMessages { data: Vec<TextMessage> = [] }
+@derive(std.Json) struct CallState { input: ShellInput = ShellInput {} }
+@derive(std.Json) struct CallPart { id: str = "", state: CallState = CallState {} }
+@derive(std.Json) struct CallMessage { content: Vec<CallPart> = [] }
+@derive(std.Json) struct CallMessages { data: Vec<CallMessage> = [] }
+@derive(std.Json) struct OneCallMessage { data: CallMessage = CallMessage {} }
 /// An error, in an event or in place of an answer.
 @derive(std.Json) struct EventError { message: str = "" }
-@derive(std.Json) struct EventData { sessionID: str = "", delta: str = "", text: str = "", name: str = "", error: EventError = EventError {} }
+@derive(std.Json) struct EventData { id: str = "", requestID: str = "", sessionID: str = "", delta: str = "", text: str = "", name: str = "", error: EventError = EventError {} }
 @derive(std.Json) struct Event { type: str = "", data: EventData = EventData {} }
 
 fn is_live(a: Ask) -> bool { a.stage is .Starting | .Working | .Waiting }
@@ -76,12 +113,31 @@ fn prompt_args(id: str, text: str) -> str { "api\nsession.prompt\n--param\nsessi
 
 fn stop_args(id: str) -> str { "api\nsession.interrupt\n--param\nsessionID=$id" }
 
+fn step_after(what: Sending) -> Sending {
+    match what { .Kids => .Permissions, .Permissions => .Forms, .Forms => .Reply, .Reply => .Running, _ => .None }
+}
+
+/// Requests that catch up on a question. A list of what's waiting covers everything in the folder.
+fn missed_args(a: Ask, what: Sending) -> str {
+    let here = "?location%5Bdirectory%5D=${url_text(a.dir)}"
+    match what {
+        .Kids => "api\nsession.list\n--param\nlimit=60\n--param\nparentID=${a.id}"
+        .Permissions => "api\nget\n/api/permission/request$here"
+        .Forms => "api\nget\n/api/form$here"
+        .Reply => "api\nsession.message.list\n--param\nsessionID=${a.id}\n--param\nlimit=1\n--param\norder=desc\n--param\ntype=assistant"
+        .Running => "api\nsession.active"
+        _ => "api\nsession.get\n--param\nsessionID=${a.id}"
+    }
+}
+
+fn command_args(n: Need) -> str { "api\nsession.message.get\n--param\nsessionID=${n.session}\n--param\nmessageID=${n.call_in}" }
+
 /// The types go in the address, because `--param` only keeps the last one of a name.
 fn listen_args() -> str {
     let out = "api\nget\n/api/event?"
     for kind in [
         "session.created", "session.execution.started", "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"
-        "session.text.started", "session.text.delta", "session.text.ended", "session.tool.input.started", "session.retry.scheduled"
+        "session.text.started", "session.text.delta", "session.text.ended", "session.tool.input.started", "session.tool.input.ended", "session.retry.scheduled"
         "permission.asked", "permission.replied", "form.created", "form.replied", "form.cancelled"
     ] { out.push("types=$kind&") }
     out[0..out.len() - 1].clone()
@@ -93,19 +149,73 @@ fn listen_args() -> str {
 fn begin(mut a: Ask, text: str, dir: str, follow_up: bool) {
     let id = if follow_up { a.id.clone() } else { "" }
     let listening = a.listening && is_live(a)
-    a = Ask { stage: .Starting, id: move id, dir: dir.clone(), question: text.clone(), unsent: text.clone(), listening }
+    let kids: Vec<str> = if follow_up { a.kids.clone() } else { [] }
+    let helpers: Vec<str> = if follow_up { a.helpers.clone() } else { [] }
+    a = Ask { stage: .Starting, id: move id, dir: dir.clone(), question: text.clone(), unsent: text.clone(), listening, kids: move kids, helpers: move helpers }
+}
+
+/// The session's own turn is over. It isn't the end while helpers run, as their results start another.
+fn rest_session(mut a: Ask) {
+    a.idle = true
+    if a.helpers.is_empty() { finish(mut a, .Done) } else { a.doing = tool_label("subagent") }
+}
+
+/// Follows a helper. Once the last one ends, it takes a look whether the session went on.
+fn take_helper(mut a: Ask, id: str, kind: str) {
+    a.helpers.retain { it => it != id }
+    if kind == "session.execution.started" { a.helpers.push(id.clone()); return }
+    a.needs.retain { n => n.session != id }
+    check_needs(mut a)
+    if a.idle && a.helpers.is_empty() && a.missed is .None { a.missed = .Running }
+}
+
+/// Stops everything. The session comes last, because a helper that ends starts it again.
+fn stop(mut a: Ask) {
+    if a.id.is_empty() { return }
+    a.unsent = ""
+    a.stops = [a.id.clone()]
+    for id in a.helpers { a.stops.push(id.clone()) }
 }
 
 fn finish(mut a: Ask, stage: Stage) {
     a.stage = stage
     a.doing = ""
     a.unsent = ""
+    a.needs = []
+    a.calls = []
+    a.helpers = []
+    a.stops = []
+    a.answer = .None
+    a.behind = false
+    a.missed = .None
+    a.rest = 0
     a.seen = false
 }
 
 fn give_up(mut a: Ask, why: str) {
     a.error = why.clone()
     finish(mut a, .Failed)
+}
+
+/// Tries again after losing touch with OpenCode, and gives up after a few times.
+fn lose_touch(mut a: Ask, why: str) {
+    a.listening = false
+    if a.tries >= MOST_TRIES { give_up(mut a, why); return }
+    a.tries += 1
+    a.rest = a.tries * REST
+    a.behind = true
+    a.missed = .None
+    a.doing = "Reconnecting"
+}
+
+/// What to remember about a question, so that a restarted bar can follow it again. Nothing once its answer was seen.
+fn ask_text(a: Ask) -> str { if a.id.is_empty() || !wants_look(a) { "" } else { "${a.id}\n${a.dir}\n${one_line(a.question)}\n" } }
+
+/// Follows a remembered question again.
+fn resume(text: str) -> Ask {
+    let part = text.lines()
+    if part.len() < 3 || !part[0].starts_with("ses_") { return Ask {} }
+    Ask { stage: .Working, id: part[0].clone(), dir: part[1].clone(), question: part[2].clone(), behind: true, doing: "Reconnecting" }
 }
 
 fn set_reply(mut a: Ask, text: str) {
@@ -122,11 +232,95 @@ fn hear(mut a: Ask, line: str) {
 /// Takes one printed line of a request.
 fn take_answer(mut a: Ask, line: str) {
     if line.trim().is_empty() { return }
-    if a.sending is .Session {
-        let got = std.json.decode<OneSession>(line) catch { std.json.Bad { .. } => OneSession {} }
-        if !got.data.id.is_empty() { a.id = got.data.id.clone(); return }
+    match a.sending {
+        .Session => {
+            let got = std.json.decode<OneSession>(line) catch { std.json.Bad { .. } => OneSession {} }
+            if !got.data.id.is_empty() { a.id = got.data.id.clone(); return }
+        }
+        .Kids => for it in (std.json.decode<SessionList>(line) catch { std.json.Bad { .. } => SessionList {} }).data { if !has_text(a.kids, it.id) { a.kids.push(it.id.clone()) } }
+        .Permissions => { let list = read_permissions(line, a.calls, reply_cols()); take_waiting(mut a, list, "per_") }
+        .Forms => take_waiting(mut a, read_forms(line), "frm_")
+        .Reply => {
+            for m in (std.json.decode<CallMessages>(line) catch { std.json.Bad { .. } => CallMessages {} }).data { take_calls(mut a, m) }
+            for m in (std.json.decode<TextMessages>(line) catch { std.json.Bad { .. } => TextMessages {} }).data { take_message(mut a, m) }
+        }
+        .Command => take_calls(mut a, (std.json.decode<OneCallMessage>(line) catch { std.json.Bad { .. } => OneCallMessage {} }).data)
+        .Running => {
+            a.idle = !line.contains("\"${a.id}\"")
+            a.helpers = []
+            for id in a.kids { if line.contains("\"$id\"") { a.helpers.push(id.clone()) } }
+        }
+        .Outcome => a.outcome = (std.json.decode<OneSession>(line) catch { std.json.Bad { .. } => OneSession {} }).data.outcome.clone()
+        _ => {}
     }
     hear(mut a, line)
+}
+
+/// Takes a list of everything of one kind that's waiting. What isn't in it was answered elsewhere.
+fn take_waiting(mut a: Ask, list: Vec<Need>, kind: str) {
+    a.needs.retain { n =>
+        let waits = n.sent || !n.id.starts_with(kind)
+        for it in list { if it.id == n.id { waits = true } }
+        waits
+    }
+    for it in list { if it.session == a.id || has_text(a.kids, it.session) { add_need(mut a, it.clone()) } }
+    check_needs(mut a)
+}
+
+/// Takes the commands in a message, and shows them in full where only parts were known.
+fn take_calls(mut a: Ask, m: CallMessage) {
+    for it in m.content {
+        if it.state.input.command.trim().is_empty() { continue }
+        for i in 0..a.needs.len() { if a.needs[i].short && a.needs[i].call == it.id { show_command(mut a.needs[i], it.state.input, reply_cols()) } }
+        a.calls.push(ShellCall { id: it.id.clone(), input: it.state.input.clone() })
+    }
+}
+
+/// Takes what was written in the last message, unless newer text has arrived.
+fn take_message(mut a: Ask, m: TextMessage) {
+    if m.type != "assistant" || !a.reply.is_empty() { return }
+    let text = ""
+    for it in m.content { if it.type == "text" { text = it.text.clone() } else if it.type == "tool" { text = "" } }
+    set_reply(mut a, text)
+}
+/// The oldest thing that isn't answered yet.
+fn need_at(a: Ask) -> Option<u64> {
+    if !is_live(a) { return .None }
+    for i in 0..a.needs.len() { if !a.needs[i].sent { return .Some(i) } }
+    .None
+}
+
+fn check_needs(mut a: Ask) {
+    if need_at(a) is .Some(_) { a.stage = .Waiting; return }
+    if !(a.stage is .Waiting) { return }
+    a.stage = .Working
+    // It wasn't running before the answer, so it may not go on by itself.
+    if a.idle && a.missed is .None { a.missed = .Running }
+}
+
+fn add_need(mut a: Ask, move n: Need) {
+    for old in a.needs { if old.id == n.id { return } }
+    if has_text(a.gone, n.id) { return }
+    a.needs.push(move n)
+    check_needs(mut a)
+}
+
+fn drop_need(mut a: Ask, id: str) {
+    a.gone.push(id.clone())
+    a.needs.retain { n => n.id != id }
+    check_needs(mut a)
+}
+
+/// Takes a choice for the oldest need, and has its answer sent when it's complete.
+fn answer_need(mut a: Ask, pick: Pick, typed: str) {
+    let .Some(i) = need_at(a) else { return }
+    if !(a.answer is .None) { return }
+    a.error = ""
+    if choose(mut a.needs[i], pick, typed) is .Some(args) {
+        a.answer = .Some((a.needs[i].id.clone(), args))
+        a.needs[i].sent = true
+        check_needs(mut a)
+    }
 }
 
 /// Takes one line of the event stream.
@@ -139,21 +333,39 @@ fn take_event(mut a: Ask, line: str) {
     let about_kid = false
     for kid in a.kids { if line.contains(kid) { about_kid = true } }
     if !line.contains("server.connected") && !about_kid && (a.id.is_empty() || !line.contains(a.id)) { return }
-    let e = std.json.decode<Event>(line[6..line.len()].trim()) catch { std.json.Bad { .. } => Event {} }
-    if e.type == "server.connected" { a.listening = true; return }
+    let json = line[6..line.len()].trim()
+    let e = std.json.decode<Event>(json) catch { std.json.Bad { .. } => Event {} }
+    if e.type == "server.connected" {
+        a.listening = true
+        // Nothing was missed if the question wasn't sent yet.
+        if a.behind && a.unsent.is_empty() { a.missed = .Kids } else if a.behind { a.doing = "" }
+        a.behind = false
+        return
+    }
     if !is_live(a) { return }
-    if e.type == "permission.asked" || e.type == "form.created" { a.stage = .Waiting; return }
-    if e.type == "permission.replied" || e.type == "form.replied" || e.type == "form.cancelled" { a.stage = .Working; return }
-    if e.type == "session.created" { if e.data.sessionID != a.id { a.kids.push(e.data.sessionID.clone()) }; return }
-    if e.data.sessionID != a.id { return }
     match e.type {
-        "session.execution.started" => a.stage = .Working
+        "permission.asked" => { add_need(mut a, read_permission(json, a.calls, reply_cols())); return }
+        "form.created" => { add_need(mut a, read_form(json)); return }
+        // The terminal may have been quicker.
+        "permission.replied" => { drop_need(mut a, e.data.requestID); return }
+        "form.replied" | "form.cancelled" => { drop_need(mut a, e.data.id); return }
+        "session.tool.input.started" => if e.data.name == "shell" || e.data.name == "bash" { a.calls.push(ShellCall { id: e.data.id.clone() }) }
+        "session.tool.input.ended" => { for i in 0..a.calls.len() { if a.calls[i].id == e.data.id { a.calls[i].input = std.json.decode<ShellInput>(e.data.text) catch { std.json.Bad { .. } => ShellInput {} } } }; return }
+        _ => {}
+    }
+    if e.type == "session.created" { if e.data.sessionID != a.id { a.kids.push(e.data.sessionID.clone()) }; return }
+    if e.data.sessionID != a.id {
+        if e.type.starts_with("session.execution.") { take_helper(mut a, e.data.sessionID, e.type) }
+        return
+    }
+    match e.type {
+        "session.execution.started" => { a.idle = false; a.doing = ""; if !(a.stage is .Waiting) { a.stage = .Working } }
         "session.text.started" => { a.doing = ""; set_reply(mut a, "") }
         "session.text.delta" => set_reply(mut a, "${a.reply}${e.data.delta}")
         "session.text.ended" => set_reply(mut a, e.data.text)
         "session.tool.input.started" => a.doing = tool_label(e.data.name)
         "session.retry.scheduled" => a.doing = "Trying again"
-        "session.execution.succeeded" => finish(mut a, .Done)
+        "session.execution.succeeded" => rest_session(mut a)
         "session.execution.interrupted" => finish(mut a, .Stopped)
         "session.execution.failed" => give_up(mut a, if e.data.error.message.is_empty() { "OpenCode couldn't finish this." } else { e.data.error.message })
         _ => {}
@@ -164,15 +376,57 @@ fn take_event(mut a: Ask, line: str) {
 fn advance(mut a: Ask, send: Job, listen: Job) -> Option<str> {
     if !is_live(a) { return .None }
     if listen is .Done | .Failed {
-        let started = a.listening
-        a.listening = false
-        give_up(mut a, if started { "Lost touch with OpenCode. The session may still be running." } else { trouble("OpenCode didn't start.", a.said) })
+        let why = if a.listening || a.unsent.is_empty() { "Lost touch with OpenCode. The session may still be running." } else { trouble("OpenCode didn't start.", a.said) }
+        lose_touch(mut a, why)
         return .None
     }
     if a.sending is .Session && (send is .Failed || (send is .Done && a.id.is_empty())) { give_up(mut a, trouble("OpenCode couldn't start a session.", a.said)); return .None }
     if a.sending is .Prompt && send is .Failed { give_up(mut a, trouble("OpenCode didn't take the question.", a.said)); return .None }
     if send is .Running { return .None }
+    if a.sending is .Answer {
+        let id = a.answering.clone()
+        if send is .Failed {
+            // It stays, to answer it differently or in the terminal.
+            for i in 0..a.needs.len() { if a.needs[i].id == id { a.needs[i].sent = false; a.error = trouble("OpenCode didn't take that.", a.said) } }
+            check_needs(mut a)
+        } else { drop_need(mut a, id) }
+    }
+    let was = a.sending
     a.sending = .None
+    if was is .Kids | .Permissions | .Forms | .Reply | .Running | .Outcome {
+        if send is .Failed { lose_touch(mut a, trouble("Lost touch with OpenCode.", a.said)); return .None }
+        if was is .Outcome {
+            match a.outcome { "succeeded" => finish(mut a, .Done), "failed" => give_up(mut a, "OpenCode couldn't finish this."), _ => finish(mut a, .Stopped) }
+            return .None
+        }
+        if a.missed is .None {
+            a.tries = 0
+            if a.doing == "Reconnecting" { a.doing = "" }
+            if was is .Running && a.idle && a.needs.is_empty() { if a.helpers.is_empty() { a.missed = .Outcome } else { a.doing = tool_label("subagent") } }
+        }
+    }
+    let end = a.stops.pop() ?? ""
+    if !end.is_empty() { a.sending = .Stop; return .Some(stop_args(end)) }
+    if a.answer is .Some(it) {
+        let args = it.1.clone()
+        a.answering = it.0.clone()
+        a.answer = .None
+        a.said = ""
+        a.sending = .Answer
+        return .Some(move args)
+    }
+    if a.listening && !(a.missed is .None) {
+        a.sending = a.missed
+        a.missed = step_after(a.sending)
+        a.said = ""
+        return .Some(missed_args(a, a.sending))
+    }
+    for i in 0..a.needs.len() {
+        if !a.needs[i].short || a.needs[i].looked || a.needs[i].call_in.is_empty() { continue }
+        a.needs[i].looked = true
+        a.sending = .Command
+        return .Some(command_args(a.needs[i]))
+    }
     if a.unsent.is_empty() { return .None }
     if a.id.is_empty() { a.sending = .Session; return .Some(session_args(a.dir)) }
     if !a.listening { return .None }

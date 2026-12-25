@@ -1,0 +1,63 @@
+/// Pins, preferences and the open question, and the files they're kept in.
+namespace bar
+
+/// Saves changed preferences and reserves the new height. Waits for a slider to be let go, because
+/// every maximized window moves when the height does.
+fn settle(mut s: State) needs { Win, std.sys.Fs } {
+    if s.sliding || s.saved == s.prefs { return }
+    let old = s.saved
+    s.saved = s.prefs
+    save_settings(s)
+    if bar_h(old) != bar_h(s.prefs) { dock(mut s) }
+}
+
+fn pins_path(s: State) -> str { "${s.dir}\\pins.txt" }
+
+fn save_pins(s: State) needs { std.sys.Fs } {
+    std.sys.write_text(pins_path(s), pins_text(s.apps)) catch { std.sys.IoError { .. } => {} }
+}
+
+fn settings_path(s: State) -> str { "${s.dir}\\settings.txt" }
+
+fn save_settings(s: State) needs { std.sys.Fs } {
+    std.sys.write_text(settings_path(s), prefs_text(s.prefs)) catch { std.sys.IoError { .. } => {} }
+}
+
+fn ask_path(s: State) -> str { "${s.dir}\\asked.txt" }
+
+/// Remembers the question until its answer was seen.
+fn keep_ask(mut s: State) needs { std.sys.Fs } {
+    let now = ask_text(s.ask)
+    if now == s.kept { return }
+    std.sys.write_text(ask_path(s), now) catch { std.sys.IoError { .. } => {} }
+    s.kept = move now
+}
+
+/// Shows changed preferences on the bar right away.
+fn set_prefs(mut s: State, next: Prefs) {
+    let old = s.prefs
+    s.prefs = next
+    let grew = old.height != next.height
+    if grew || old.creatures != next.creatures { for i in 0..s.apps.len() { s.apps[i].icon_tried = false } }
+    if !grew { return }
+    // No picture has this number, so badges are drawn again.
+    for i in 0..s.apps.len() { if s.apps[i].badge_rev != 0 { s.apps[i].badge_drawn = -1 } }
+}
+
+/// Loads the saved pins. The first run copies them from the Windows taskbar.
+fn load(mut s: State) needs { std.sys.Fs, std.sys.Env, Native } {
+    s.dir = "${std.sys.Env.var("LOCALAPPDATA") ?? "."}\\BloodBar"
+    std.sys.Fs.make_dir_all("${s.dir}\\icons") catch { std.sys.IoError { .. } => {} }
+    s.prefs = parse_prefs(std.sys.Fs.read_text(settings_path(s)) ?? "")
+    s.saved = s.prefs
+    s.kept = std.sys.Fs.read_text(ask_path(s)) ?? ""
+    s.ask = resume(s.kept)
+    if std.sys.Fs.exists(pins_path(s)) ?? false {
+        s.apps = parse_pins(std.sys.Fs.read_text(pins_path(s)) ?? "")
+        return
+    }
+    let buf = std.Vec.filled<u8>(65536, 0)
+    let n = Native.windows_pins(mut buf)
+    s.apps = parse_pins(text_of(buf, n))
+    if !s.apps.is_empty() { save_pins(s) }
+}

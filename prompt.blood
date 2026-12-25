@@ -12,6 +12,12 @@ const CARET_W: f32 = 4.0
 const APPS_SHOWN: u64 = 6
 const PAST_SHOWN: u64 = 6
 const REPLY_ROWS: u64 = 18
+/// Fewer when there's something to choose below.
+const NEED_ROWS: u64 = 12
+/// How long a new choice can't be taken yet, in turns of 50 ms, so that a click or key meant for what was
+/// there before is lost. Longer than a double click, unless it's only a question.
+const NEED_WAIT: u64 = 12
+const QUESTION_WAIT: u64 = 7
 const LAUNCH_ICON: f32 = 18.0
 /// How far to scroll per line, in points. A wheel notch is 24.
 const SCROLL_STEP: f32 = 8.0
@@ -52,6 +58,9 @@ struct Prompt {
     /// The first line of the answer in view, and how far the wheel has turned toward the next.
     top: u64 = 0
     turned: f32 = 0.0
+    /// Which need and question the choices are for, and the turns until one can be taken.
+    need: str = ""
+    need_in: u64 = 0
 }
 
 /// Installers also list manuals, websites and uninstallers as apps.
@@ -120,7 +129,7 @@ fn take_past(mut p: Prompt, a: Ask, text: str) {
     p.past = parse_past(text)
     p.folders = folders_of(p.past)
     if p.folder.is_empty() && !p.folders.is_empty() { p.folder = p.folders[0].clone() }
-    if p.query.trim().is_empty() { find_hits(mut p, a) }
+    if !p.talking && p.query.trim().is_empty() { find_hits(mut p, a) }
 }
 
 fn next_folder(mut p: Prompt) {
@@ -128,24 +137,67 @@ fn next_folder(mut p: Prompt) {
     if !p.folders.is_empty() { p.folder = p.folders[0].clone() }
 }
 
-/// Moves the choice, or scrolls the answer.
-fn step_prompt(mut p: Prompt, lines: u64, by: i64) {
-    if p.talking { p.top = std.num.clamp(p.top.to_i64() + by, 0, last_top(lines).to_i64()).to_u64(); return }
-    if p.hits.is_empty() { return }
-    let last = p.hits.len().to_i64() - 1
+/// Moves the choice.
+fn step_choice(mut p: Prompt, count: u64, by: i64) {
+    if count == 0 { return }
+    let last = count.to_i64() - 1
     p.at = match p.at {
         .None => if by < 0 { .None } else { .Some(0) }
         .Some(k) => .Some(std.num.clamp(k.to_i64() + by, 0, last).to_u64())
     }
 }
 
-fn last_top(lines: u64) -> u64 { if lines > REPLY_ROWS { lines - REPLY_ROWS } else { 0 } }
+fn last_top(lines: u64, rows: u64) -> u64 { if lines > rows { lines - rows } else { 0 } }
 
-fn scroll_reply(mut p: Prompt, lines: u64, dy: f32) {
+/// Scrolls by the wheel, in a view `rows` lines high.
+fn scroll_reply(mut p: Prompt, lines: u64, rows: u64, dy: f32) {
     p.turned += dy
     let steps = (p.turned / SCROLL_STEP).to_i64()
     p.turned -= steps.to_f32() * SCROLL_STEP
-    step_prompt(mut p, lines, steps)
+    p.top = std.num.clamp(p.top.to_i64() + steps, 0, last_top(lines, rows).to_i64()).to_u64()
+}
+
+/// Everything above the choices: the answer so far, then what OpenCode needs, and where that starts.
+fn talk_lines(a: Ask) -> (Vec<Line>, u64) {
+    let out = a.lines.clone()
+    let .Some(i) = need_at(a) else { return (out, 0) }
+    if !out.is_empty() { out.push(Line { text: "" }) }
+    let start = out.len()
+    for l in need_lines(a.needs[i], reply_cols()) { out.push(Line { text: l.text.clone(), voice: l.voice }) }
+    (out, start)
+}
+
+fn talk_rows(a: Ask) -> u64 { if need_at(a) is .Some(_) { NEED_ROWS } else { REPLY_ROWS } }
+
+/// What can be chosen in the answer.
+fn talk_choices(p: Prompt, a: Ask) -> Vec<Choice> { if need_at(a) is .Some(i) { choices_of(a.needs[i], p.query) } else { [] } }
+
+/// The choice Enter takes. Only the arrows and typing choose one, so Enter alone never allows anything.
+/// Text from before this came up is only chosen, to see first what it would do now.
+fn enter_takes(mut p: Prompt, n: Need) -> Option<u64> {
+    if p.at is .Some(_) { return p.at }
+    p.at = typed_choice(n, p.query)
+    .None
+}
+
+/// What there's to choose about now, or nothing.
+fn need_key(a: Ask) -> str { if need_at(a) is .Some(i) { "${a.needs[i].id} ${a.needs[i].at}" } else { "" } }
+
+/// Notices when there's something new to choose. Nothing is chosen yet then, and what's being asked is
+/// in view. Returns whether anything changed.
+fn meet_need(mut p: Prompt, a: Ask) -> bool {
+    let key = if p.talking { need_key(a) } else { "" }
+    if key == p.need { return false }
+    let had = !p.need.is_empty()
+    p.need = move key
+    p.at = .None
+    p.turned = 0.0
+    let (lines, start) = talk_lines(a)
+    if need_at(a) is .Some(i) && p.talking {
+        p.need_in = if is_form(a.needs[i]) { QUESTION_WAIT } else { NEED_WAIT }
+        p.top = std.num.min(start, last_top(lines.len(), NEED_ROWS))
+    } else if had { p.top = 0 }
+    true
 }
 
 /// The app that's chosen, whose creature is awake.
@@ -206,7 +258,7 @@ fn apps_end(s: State) -> f32 { apps_x(s.prefs) + cell_w(s.prefs) * s.apps.len().
 /// space left it's a button.
 fn prompt_spot(s: State) -> (f32, f32) {
     let left = apps_end(s)
-    let right = s.width - RIGHT_W * text_pt(s.prefs) / 12.0 - scaled(s.prefs, 38)
+    let right = s.width - RIGHT_W * text_pt(s.prefs) / 12.0 - scaled(s.prefs, 38) - end_w(s.prefs)
     let w = std.num.min(scaled(s.prefs, PROMPT_W), right - left)
     if w < PROMPT_MIN { return (left, cell_w(s.prefs)) }
     (std.f32.floor(std.num.clamp((s.width - w) / 2.0, left, right - w)), w)
@@ -215,7 +267,7 @@ fn prompt_spot(s: State) -> (f32, f32) {
 /// The space above and below the box, and its height, on whole pixels. The line at the bar's bottom
 /// edge isn't part of the space.
 fn prompt_inset(s: State) -> f32 { std.f32.floor(scaled(s.prefs, 12) / 2.0 * s.scale) / s.scale }
-fn prompt_h(s: State) -> f32 { bar_h(s.prefs) - edge_h(s) - prompt_inset(s) * 2.0 }
+fn prompt_h(s: State) -> f32 { bar_h(s.prefs) - prompt_inset(s) * 2.0 }
 
 /// The panel covers the box, so typing happens in the same place.
 fn prompt_frame(s: State) -> (f32, f32, f32) {
@@ -227,8 +279,6 @@ fn prompt_frame(s: State) -> (f32, f32, f32) {
 /// Letters across the answer.
 fn reply_cols() -> u64 { ((PROMPT_W.to_f32() - POPUP_PAD * 2.0 - 30.0) / (12.0 * LETTER)).to_u64() }
 
-fn reply_rows(a: Ask) -> u64 { std.num.min(a.lines.len(), REPLY_ROWS) }
-
 /// The panel's height below the box.
 fn prompt_body(s: State) -> f32 {
     if !s.prompt.talking {
@@ -236,8 +286,9 @@ fn prompt_body(s: State) -> f32 {
         return POPUP_PAD * 2.0 + ROW_H * (s.prompt.hits.len() + if has_heading(s.prompt) { 1 } else { 0 }).to_f32()
     }
     let a = s.ask
-    let rows = reply_rows(a)
-    let h = POPUP_PAD * 2.0 + ROW_H * 2.0 + 9.0
+    let (lines, _) = talk_lines(a)
+    let rows = std.num.min(lines.len(), talk_rows(a))
+    let h = POPUP_PAD * 2.0 + ROW_H * 2.0 + 9.0 + choices_h(talk_choices(s.prompt, a))
     if rows > 0 { h += LINE_H * rows.to_f32() + 10.0 }
     if !note_of_ask(a).is_empty() { h += LINE_H * note_lines(a).len().to_f32() + 10.0 }
     h
@@ -249,8 +300,7 @@ fn has_heading(p: Prompt) -> bool { p.query.trim().is_empty() && !p.hits.is_empt
 fn note_of_ask(a: Ask) -> str {
     match a.stage {
         .Starting | .Working => stage_label(a)
-        .Waiting => "OpenCode has a question or needs your permission. Answer it in the terminal."
-        .Failed => a.error.clone()
+        .Waiting | .Failed => a.error.clone()
         .Stopped => "Stopped"
         _ => ""
     }
@@ -288,8 +338,9 @@ fn draw_prompt_box(s: State, w: f32, mut v: ui.View<Msg>) {
             let cols = ((w - pad * 3.0) / (text_pt(s.prefs) * LETTER)).to_u64() - 1
             if news {
                 let label = stage_label(a)
+                let about = if need_at(a) is .Some(i) { need_label(a.needs[i]) } else { a.question.clone() }
                 v.text("stage", label, text)
-                v.text("question", clip(a.question, std.num.max(cols, label.len() + 8) - label.len() - 2), faint)
+                v.text("question", clip(about, std.num.max(cols, label.len() + 8) - label.len() - 2), faint)
             } else {
                 v.text("hint", clip(HINT, cols), text)
             }
@@ -341,10 +392,11 @@ fn draw_lines(key: str, lines: Vec<Line>, from: u64, count: u64, color: ui.Color
     let plain = v.style(ui.Style { color: .Some(color), font: mono() })
     let strong = v.style(ui.Style { color: .Some(white()), font: mono() })
     let code = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0x9a9aa2, 1.0)), font: mono() })
+    let cut = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0xd0505f, 1.0)), font: mono() })
     v.col(key, ui.Box { h: .Fixed(LINE_H * count.to_f32()), w: .Fill }) { mut v =>
         for i in from..std.num.min(lines.len(), from + count) {
             v.row_ix(i, ui.Box { h: .Fixed(LINE_H), align: .Center }) { mut v =>
-                if !lines[i].text.is_empty() { v.text("text", lines[i].text, match lines[i].voice { .Plain => plain, .Strong => strong, .Code => code }) }
+                if !lines[i].text.is_empty() { v.text("text", lines[i].text, match lines[i].voice { .Plain => plain, .Strong => strong, .Code => code, .Cut => cut }) }
             }
         }
     }
@@ -363,16 +415,17 @@ fn draw_talk(p: Prompt, a: Ask, mut v: ui.View<Msg>) {
     let place = v.style(ui.Style { color: .Some(quiet()), font: ui.Font.sized(11.0, ui.FACE_MONO) })
     let thumb = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x3a3a40, 1.0)), corners: .Sharp })
     v.row("question", ui.Box { h: .Fixed(ROW_H), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v => v.text("text", clip(a.question, reply_cols()), faint) }
-    let rows = reply_rows(a)
+    let (lines, _) = talk_lines(a)
+    let rows = std.num.min(lines.len(), talk_rows(a))
     if rows > 0 {
         let whole = LINE_H * rows.to_f32()
         v.row("answer", ui.Box { h: .Fixed(whole + 10.0), pad: ui.Insets { left: 10.0, top: 2.0, right: 0.0, bottom: 8.0 } }) { mut v =>
-            draw_lines("lines", a.lines, p.top, rows, ui.Color.from_rgb(0xdadade, 1.0), mut v)
+            draw_lines("lines", lines, p.top, rows, ui.Color.from_rgb(0xdadade, 1.0), mut v)
             // Where this part is, when there's more.
-            if a.lines.len() > rows {
-                let size = std.f32.max(16.0, whole * rows.to_f32() / a.lines.len().to_f32())
+            if lines.len() > rows {
+                let size = std.f32.max(16.0, whole * rows.to_f32() / lines.len().to_f32())
                 v.col("place", ui.Box { w: .Fixed(2.0), h: .Fill }) { mut v =>
-                    v.spacer("above", .Fixed(2.0), .Fixed((whole - size) * p.top.to_f32() / last_top(a.lines.len()).to_f32()))
+                    v.spacer("above", .Fixed(2.0), .Fixed((whole - size) * p.top.to_f32() / last_top(lines.len(), rows).to_f32()))
                     v.rect("thumb", ui.Box { w: .Fixed(2.0), h: .Fixed(size), style: thumb })
                 }
             }
@@ -384,15 +437,30 @@ fn draw_talk(p: Prompt, a: Ask, mut v: ui.View<Msg>) {
             draw_lines("lines", notes, 0, notes.len(), if a.stage is .Waiting | .Failed { ink() } else { quiet() }, mut v)
         }
     }
+    let choices = talk_choices(p, a)
+    draw_choices(choices, p.at, mut v)
     draw_rule("over", 9.0, mut v)
     v.row("foot", ui.Box { h: .Fixed(ROW_H), align: .Center }) { mut v =>
         if !a.id.is_empty() { draw_action("open", "Open in terminal", .OpenTerminal, mut v) }
         if is_live(a) { if !a.id.is_empty() { draw_action("stop", "Stop", .StopAsk, mut v) } }
-        draw_action("new", "Ask something else", .LeaveTalk, mut v)
+        if need_at(a) is .Some(i) && a.needs[i].at > 0 { draw_action("back", "Previous question", .LastQuestion, mut v) }
+        else { draw_action("new", "Ask something else", .LeaveTalk, mut v) }
         v.space()
         v.text("folder", folder_label(a.dir), place)
         v.spacer("end", .Fixed(10.0), .Fixed(1.0))
     }
+}
+
+/// What typing does while an answer is open.
+fn talk_hint(a: Ask) -> str {
+    let .Some(i) = need_at(a) else { return "Reply" }
+    let n = a.needs[i]
+    if n.odd { return "Answer in the terminal" }
+    if !is_form(n) { return "Choose below, or say what to do instead" }
+    let f = n.fields[n.at]
+    if !takes_own(f) { return "Choose below" }
+    if !f.options.is_empty() { return "Choose below, or type your own" }
+    if f.placeholder.is_empty() { "Type your answer" } else { one_line(f.placeholder) }
 }
 
 fn draw_prompt_panel(s: State, mut v: ui.View<Msg>) {
@@ -411,7 +479,7 @@ fn draw_prompt_panel(s: State, mut v: ui.View<Msg>) {
     let clear = ui.Color.from_rgb(0x0e0e10, 0.0)
     let field = v.style(ui.Style { color: .Some(if p.query.is_empty() { clear } else { white() }), bg: .Some(clear), caret_ink: .Some(ink()), font: bar_font(s.prefs), corners: .Sharp, pad: ui.Insets.xy(0.0, 0.0) })
     let faint = v.style(ui.Style { color: .Some(quiet()), font: bar_font(s.prefs) })
-    let hint = if p.talking { "Reply" } else { HINT }
+    let hint = if p.talking { talk_hint(s.ask) } else { HINT }
     let pad = scaled(s.prefs, 12)
     let tall = std.num.min(text_pt(s.prefs) + 7.0, prompt_h(s) - 2.0)
     v.row("search", ui.Box { h: .Fixed(prompt_h(s)), align: .Center, gap: pad - CARET_W, pad: ui.Insets.xy(pad, 0.0) }) { mut v =>

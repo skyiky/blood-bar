@@ -1,0 +1,383 @@
+/// What OpenCode needs from the user before it goes on: permission to do something, or answers to its
+/// questions. How they're read, shown, answered and sent back.
+namespace bar
+
+/// Longer lists of options are left to the terminal.
+const MOST_OPTIONS: u64 = 12
+/// Lines of a change that are shown. The terminal has the rest.
+const PATCH_LINES: u64 = 400
+
+@derive(std.Json) struct Source { id: str = "", messageID: str = "" }
+@derive(std.Json) struct PermissionData {
+    id: str = "", sessionID: str = "", action: str = "", message: str = ""
+    resources: Vec<str> = [], save: Vec<str> = [], source: Source = Source {}
+}
+@derive(std.Json) struct PermissionEvent { data: PermissionData = PermissionData {} }
+@derive(std.Json) struct PermissionList { data: Vec<PermissionData> = [] }
+@derive(std.Json) struct Patch { file: str = "", patch: str = "", status: str = "", additions: u64 = 0, deletions: u64 = 0 }
+@derive(std.Json) struct PatchList { files: Vec<Patch> = [] }
+@derive(std.Json) struct PatchData { metadata: PatchList = PatchList {} }
+@derive(std.Json) struct PatchEvent { data: PatchData = PatchData {} }
+@derive(std.Json) struct PatchLists { data: Vec<PatchData> = [] }
+@derive(std.Json) struct ShellInput { command: str = "", workdir: str = "" }
+
+@derive(std.Json) struct FieldOption { value: str = "", label: str = "", description: str = "" }
+/// A question that depends on an earlier answer has one of these.
+@derive(std.Json) struct FieldWhen { key: str = "" }
+@derive(std.Json) struct Field {
+    key: str = "", title: str = "", description: str = "", type: str = "", placeholder: str = ""
+    required: bool = false, hidden: bool = false, custom: bool = false
+    options: Vec<FieldOption> = [], when: Vec<FieldWhen> = []
+}
+@derive(std.Json) struct FormInfo { id: str = "", sessionID: str = "", title: str = "", fields: Vec<Field> = [] }
+@derive(std.Json) struct FormData { form: FormInfo = FormInfo {} }
+@derive(std.Json) struct FormEvent { data: FormData = FormData {} }
+@derive(std.Json) struct FormList { data: Vec<FormInfo> = [] }
+
+/// What a command was asked to run in full. The permission request only lists parts of it.
+struct ShellCall { id: str, input: ShellInput = ShellInput {} }
+
+struct Need {
+    id: str
+    session: str
+    /// Said in the bar, and above what it's about.
+    title: str
+    /// What permission is asked for, and why. Questions have `fields` instead.
+    about: Vec<Line> = []
+    why: str = ""
+    /// The command it's for, and the message that has it in full.
+    call: str = ""
+    call_in: str = ""
+    /// Only parts of the command are known, and whether the rest was asked for.
+    short: bool = false
+    looked: bool = false
+    /// What "always" would allow from now on, in words where OpenCode only says `*`.
+    save: Vec<str> = []
+    /// "Always" was chosen once, and needs a second press.
+    sure: bool = false
+    fields: Vec<Field> = []
+    /// The question being answered, and the answers so far.
+    at: u64 = 0
+    answers: Vec<Vec<str>> = []
+    /// It has something that can't be answered here.
+    odd: bool = false
+    /// Its answer is on the way.
+    sent: bool = false
+}
+
+@derive(Copy, Eq) enum Pick { Once, Always, Refuse, Option(u64), Own, Next }
+
+/// One thing that can be chosen. `ticked` is there when several can be.
+struct Choice { pick: Pick, label: str, note: str = "", ticked: Option<bool> = .None }
+
+// ---------------------------------------------------------------- reading them
+
+fn permission_title(action: str, files: u64) -> str {
+    match action {
+        "shell" | "bash" => "Run this command?"
+        "edit" | "write" | "patch" => if files > 1 { "Change these $files files?" } else { "Change this file?" }
+        "read" => "Read this?"
+        "glob" | "grep" | "list" => "Search for this?"
+        "external_directory" => "Work outside its folder?"
+        "webfetch" => "Open this page?"
+        "websearch" => "Search the web for this?"
+        "subagent" | "task" => "Start a helper?"
+        _ => "Use $action?"
+    }
+}
+
+/// What `*` covers when it's always allowed.
+fn all_of(action: str) -> str {
+    match action {
+        "shell" | "bash" => "any command"
+        "edit" | "write" | "patch" => "any change to any file"
+        "read" => "reading any file"
+        "webfetch" => "opening any page"
+        "websearch" => "any web search"
+        _ => "every use of $action"
+    }
+}
+
+fn add_code(mut out: Vec<Line>, text: str, voice: Voice, cols: u64) {
+    for raw in text.lines() { for part in chop(std.text.trim_end(raw), cols) { out.push(Line { text: part.clone(), voice }) } }
+}
+
+/// A change to a file: added lines stand out, and removed ones are red.
+fn add_patch(mut out: Vec<Line>, p: Patch, cols: u64) {
+    if !out.is_empty() { out.push(Line { text: "" }) }
+    let how = match p.status { "added" => " (new)", "deleted" => " (deleted)", _ => "" }
+    add_code(mut out, "${p.file}$how  +${p.additions} -${p.deletions}", .Strong, cols)
+    let started = false
+    for raw in p.patch.lines() {
+        // What comes before the first part only names the file again.
+        if raw.starts_with("@@") { if started { out.push(Line { text: "...", voice: .Code }) }; started = true; continue }
+        if !started || raw.starts_with("\\ No newline") { continue }
+        if out.len() >= PATCH_LINES { out.push(Line { text: "There's more. Open the terminal to see all of it.", voice: .Cut }); return }
+        add_code(mut out, raw, if raw.starts_with("+") { .Plain } else if raw.starts_with("-") { .Cut } else { .Code }, cols)
+    }
+}
+
+/// Shows a whole command, and why OpenCode asks if it says so.
+fn show_command(mut n: Need, input: ShellInput, cols: u64) {
+    n.about = []
+    n.short = false
+    add_code(mut n.about, input.command, .Plain, cols)
+    if !input.workdir.is_empty() { add_code(mut n.about, "in ${input.workdir}", .Code, cols) }
+    add_why(mut n, cols)
+}
+
+fn add_why(mut n: Need, cols: u64) { if !n.why.is_empty() { wrap(n.why, cols, .Code, mut n.about) } }
+
+/// Takes in a permission request. `calls` are the commands OpenCode is about to run.
+fn permission_need(d: PermissionData, changes: Vec<Patch>, calls: Vec<ShellCall>, cols: u64) -> Need {
+    let n = Need {
+        id: d.id.clone(), session: d.sessionID.clone(), title: permission_title(d.action, changes.len()), why: plain_text(one_line(d.message))
+        call: d.source.id.clone(), call_in: d.source.messageID.clone(), short: d.action == "shell" || d.action == "bash"
+    }
+    for it in d.save { let what = if it == "*" { all_of(d.action) } else { it.clone() }; if !has_text(n.save, what) { n.save.push(move what) } }
+    if n.short { for c in calls { if c.id == n.call && !c.input.command.trim().is_empty() { show_command(mut n, c.input, cols); return n } } }
+    if changes.is_empty() { for it in d.resources { add_code(mut n.about, it, .Plain, cols) } }
+    for p in changes { if n.about.len() < PATCH_LINES { add_patch(mut n.about, p, cols) } }
+    // The request leaves out parts such as `cd`, so what's shown may not be everything.
+    if n.short { wrap("OpenCode may have left parts of the command out. The terminal has all of it.", cols, .Cut, mut n.about) }
+    add_why(mut n, cols)
+    n
+}
+
+fn read_permission(json: str, calls: Vec<ShellCall>, cols: u64) -> Need {
+    let d = (std.json.decode<PermissionEvent>(json) catch { std.json.Bad { .. } => PermissionEvent {} }).data
+    let changes = (std.json.decode<PatchEvent>(json) catch { std.json.Bad { .. } => PatchEvent {} }).data.metadata.files
+    permission_need(d, changes, calls, cols)
+}
+
+/// Reads the list of permission requests that are waiting.
+fn read_permissions(json: str, calls: Vec<ShellCall>, cols: u64) -> Vec<Need> {
+    let list = (std.json.decode<PermissionList>(json) catch { std.json.Bad { .. } => PermissionList {} }).data
+    let changes = (std.json.decode<PatchLists>(json) catch { std.json.Bad { .. } => PatchLists {} }).data
+    let out: Vec<Need> = []
+    for i in 0..list.len() { out.push(permission_need(list[i], if i < changes.len() { changes[i].metadata.files.clone() } else { [] }, calls, cols)) }
+    out
+}
+
+/// Takes in a set of questions.
+fn form_need(f: FormInfo) -> Need {
+    let n = Need { id: f.id.clone(), session: f.sessionID.clone(), title: f.title.clone(), odd: f.fields.is_empty() }
+    for it in f.fields {
+        let known = it.type == "string" || it.type == "multiselect" || it.type == "boolean" || it.type == "number" || it.type == "integer"
+        if !known || it.hidden || !it.when.is_empty() || it.options.len() > MOST_OPTIONS { n.odd = true }
+        let field = it.clone()
+        if field.type == "boolean" { field.options = [FieldOption { value: "true", label: "Yes" }, FieldOption { value: "false", label: "No" }] }
+        n.fields.push(move field)
+        n.answers.push([])
+    }
+    n
+}
+
+fn read_form(json: str) -> Need { form_need((std.json.decode<FormEvent>(json) catch { std.json.Bad { .. } => FormEvent {} }).data.form) }
+
+/// Reads the list of questions that are waiting.
+fn read_forms(json: str) -> Vec<Need> {
+    let out: Vec<Need> = []
+    for f in (std.json.decode<FormList>(json) catch { std.json.Bad { .. } => FormList {} }).data { out.push(form_need(f)) }
+    out
+}
+fn is_form(n: Need) -> bool { !n.fields.is_empty() }
+
+fn question_of(f: Field) -> str { if f.description.is_empty() { f.title.clone() } else { f.description.clone() } }
+
+/// What the bar says it's about.
+fn need_label(n: Need) -> str {
+    if is_form(n) && !n.odd { one_line(plain_text(question_of(n.fields[n.at]))) } else { n.title.clone() }
+}
+
+/// What's shown above the choices.
+fn need_lines(n: Need, cols: u64) -> Vec<Line> {
+    let out: Vec<Line> = []
+    if n.odd { wrap("OpenCode has a question that doesn't fit here. Answer it in the terminal.", cols, .Cut, mut out); return out }
+    if is_form(n) {
+        // OpenCode's own questions all have the same title.
+        if n.title != "Questions" { wrap(plain_text(n.title), cols, .Code, mut out) }
+        if n.fields.len() > 1 { out.push(Line { text: "Question ${n.at + 1} of ${n.fields.len()}", voice: .Code }) }
+        for l in lay_out(question_of(n.fields[n.at]), cols) { out.push(Line { text: l.text.clone(), voice: if l.voice is .Plain { .Strong } else { l.voice } }) }
+        return out
+    }
+    out.push(Line { text: n.title.clone(), voice: .Strong })
+    for l in n.about { out.push(Line { text: l.text.clone(), voice: l.voice }) }
+    if n.sure {
+        out.push(Line { text: "" })
+        out.push(Line { text: "From now on, this won't ask again in this project:", voice: .Strong })
+        for it in n.save { add_code(mut out, it, .Plain, cols) }
+    }
+    out
+}
+
+// ---------------------------------------------------------------- answering them
+
+fn takes_many(f: Field) -> bool { f.type == "multiselect" }
+fn takes_own(f: Field) -> bool { f.type != "boolean" && (f.custom || f.options.is_empty()) }
+
+fn has_text(list: Vec<str>, want: str) -> bool {
+    for it in list { if it == want { return true } }
+    false
+}
+
+/// What can be chosen now, given what's typed. Typed text is a reason not to allow something, so allowing
+/// isn't offered next to it.
+fn choices_of(n: Need, typed: str) -> Vec<Choice> {
+    let out: Vec<Choice> = []
+    let own = !typed.trim().is_empty()
+    if n.odd || n.sent { return out }
+    if !is_form(n) {
+        if own { return [Choice { pick: .Refuse, label: "Don't allow, and say this", note: "clear the text to allow it" }] }
+        out.push(Choice { pick: .Once, label: "Allow once" })
+        if !n.save.is_empty() { out.push(if n.sure { Choice { pick: .Always, label: "Yes, always allow this" } } else { Choice { pick: .Always, label: "Always allow", note: "shows what first" } }) }
+        out.push(Choice { pick: .Refuse, label: "Don't allow", note: "stops, unless you type what to do instead" })
+        return out
+    }
+    let f = n.fields[n.at]
+    let chosen = n.answers[n.at]
+    let last = n.at + 1 == n.fields.len()
+    for i in 0..f.options.len() {
+        let o = f.options[i]
+        let label = one_line(if o.label.is_empty() { o.value } else { o.label })
+        out.push(Choice { pick: .Option(i), label: move label, note: one_line(o.description), ticked: if takes_many(f) { .Some(has_text(chosen, o.value)) } else { .None } })
+    }
+    if own && takes_own(f) { out.push(Choice { pick: .Own, label: if takes_many(f) { "Add this" } else { "Answer with this" } }) }
+    if takes_many(f) && !chosen.is_empty() { out.push(Choice { pick: .Next, label: if last { "Send" } else { "Next question" } }) }
+    else if !f.required { out.push(Choice { pick: .Next, label: "Skip this question" }) }
+    out
+}
+
+/// What typing chooses: the choice that sends it along.
+fn typed_choice(n: Need, typed: str) -> Option<u64> {
+    if typed.trim().is_empty() { return .None }
+    let all = choices_of(n, typed)
+    for i in 0..all.len() { if all[i].pick is .Own | .Refuse { return .Some(i) } }
+    .None
+}
+
+@derive(std.Json) struct Decision { decision: str }
+@derive(std.Json) struct Refusal { decision: str, message: str }
+
+fn decide_args(n: Need, body: str) -> str { "api\nsession.permission.reply\n--param\nsessionID=${n.session}\n--param\nrequestID=${n.id}\n--data\n$body" }
+
+/// An answer the way its question wants it. OpenCode says so if a number isn't one.
+fn answer_value(f: Field, chosen: Vec<str>) -> str {
+    if takes_many(f) { return std.json.encode(chosen.clone()) }
+    let one = chosen[0].trim()
+    if f.type == "boolean" { return one.clone() }
+    if (f.type == "number" || f.type == "integer") && is_number(one) { return one.clone() }
+    std.json.encode(one.clone())
+}
+
+/// Whether text can stand in JSON as a number.
+fn is_number(text: str) -> bool {
+    let b = std.bytes.of_str(text)
+    let i: u64 = if b.len() > 0 && b[0] == 45 { 1 } else { 0 }
+    let from = i
+    let dot = false
+    if i + 1 < b.len() && b[i] == 48 && b[i + 1] != 46 { return false }
+    while i < b.len() {
+        if b[i] == 46 { if dot || i == from || i + 1 == b.len() { return false }; dot = true }
+        else if b[i] < 48 || b[i] > 57 { return false }
+        i += 1
+    }
+    i > from
+}
+
+fn form_args(n: Need) -> str {
+    let body = ""
+    for i in 0..n.fields.len() {
+        if n.answers[i].is_empty() { continue }
+        if !body.is_empty() { body.push(",") }
+        body.push("${std.json.encode(n.fields[i].key.clone())}:${answer_value(n.fields[i], n.answers[i])}")
+    }
+    "api\nsession.form.reply\n--param\nsessionID=${n.session}\n--param\nformID=${n.id}\n--data\n{\"answer\":{$body}}"
+}
+
+/// Goes to the next question, or sends the answers after the last one.
+fn next_question(mut n: Need) -> Option<str> {
+    if n.at + 1 < n.fields.len() { n.at += 1; return .None }
+    .Some(form_args(n))
+}
+
+/// Takes a choice. Returns the request to send once everything is answered.
+fn choose(mut n: Need, pick: Pick, typed: str) -> Option<str> {
+    let own = typed.trim()
+    match pick {
+        .Once => return .Some(decide_args(n, std.json.encode(Decision { decision: "once" })))
+        .Always => {
+            if !n.sure { n.sure = true; return .None }
+            return .Some(decide_args(n, std.json.encode(Decision { decision: "always" })))
+        }
+        .Refuse => return .Some(decide_args(n, if own.is_empty() { std.json.encode(Decision { decision: "reject" }) } else { std.json.encode(Refusal { decision: "reject", message: own.clone() }) }))
+        _ => {}
+    }
+    let at = n.at
+    let many = takes_many(n.fields[at])
+    match pick {
+        .Option(i) => {
+            let value = n.fields[at].options[i].value.clone()
+            if !many { n.answers[at] = [move value]; return next_question(mut n) }
+            if has_text(n.answers[at], value) { n.answers[at].retain { it => it != value } } else { n.answers[at].push(move value) }
+            .None
+        }
+        .Own => {
+            if !many { n.answers[at] = [own.clone()]; return next_question(mut n) }
+            // It joins the options, so it can be unticked again.
+            if !has_text(n.answers[at], own) {
+                let known = false
+                for o in n.fields[at].options { if o.value == own { known = true } }
+                if !known { n.fields[at].options.push(FieldOption { value: own.clone(), label: own.clone() }) }
+                n.answers[at].push(own.clone())
+            }
+            .None
+        }
+        _ => { if !many { n.answers[at] = [] }; next_question(mut n) }
+    }
+}
+
+// ---------------------------------------------------------------- drawing
+
+fn choice_cols(c: Choice) -> u64 { if c.ticked is .None { ROW_COLS } else { ROW_COLS - 3 } }
+
+/// Whether the note fits next to the label.
+fn is_beside(c: Choice) -> bool { !c.note.is_empty() && letters(c.label) + letters(c.note) + 3 <= choice_cols(c) }
+
+fn choice_lines(c: Choice) -> Vec<Line> {
+    let out: Vec<Line> = []
+    wrap(c.label, choice_cols(c), .Plain, mut out)
+    if !c.note.is_empty() && !is_beside(c) { wrap(c.note, choice_cols(c), .Code, mut out) }
+    out
+}
+
+fn choice_h(c: Choice) -> f32 {
+    let n = choice_lines(c).len()
+    if n <= 1 { ROW_H } else { LINE_H * n.to_f32() + 10.0 }
+}
+
+fn choices_h(all: Vec<Choice>) -> f32 {
+    let h: f32 = 0.0
+    for c in all { h += choice_h(c) }
+    h
+}
+
+/// The pointer only tints a choice. What Enter takes is lit, and only the arrows and typing move that.
+fn draw_choices(all: Vec<Choice>, at: Option<u64>, mut v: ui.View<Msg>) {
+    let plain = v.style(ui.Style { hover_bg: .Some(ui.Color.from_rgb(0x151518, 1.0)), corners: .Rounded, radius: 4.0 })
+    let lit = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x1c1c20, 1.0)), corners: .Rounded, radius: 4.0 })
+    let faint = v.style(ui.Style { color: .Some(quiet()), font: ui.Font.sized(11.0, ui.FACE_MONO) })
+    let ticked = v.style(ui.Style { bg: .Some(ink()), border: .Some(ink()), border_w: 1.0, corners: .Sharp })
+    let empty = v.style(ui.Style { border: .Some(ui.Color.from_rgb(0x5a5a60, 1.0)), border_w: 1.0, corners: .Sharp })
+    for k in 0..all.len() {
+        let c = all[k]
+        let on = at is .Some(x) && x == k
+        let lines = choice_lines(c)
+        v.row_at("choice", k, ui.Box { h: .Fixed(choice_h(c)), align: .Center, gap: 10.0, pad: ui.Insets.xy(10.0, 0.0), style: if on { lit } else { plain } }) { mut v =>
+            if c.ticked is .Some(yes) { v.rect("box", ui.Box { w: .Fixed(10.0), h: .Fixed(10.0), style: if yes { ticked } else { empty } }) }
+            draw_lines("lines", lines, 0, lines.len(), if on { white() } else { ui.Color.from_rgb(0xc8c8cc, 1.0) }, mut v)
+            if is_beside(c) { v.text("note", c.note, faint) }
+        }
+        v.on_click(.TakeHit(k))
+    }
+}

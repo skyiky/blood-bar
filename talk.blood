@@ -1,0 +1,114 @@
+/// What the box does: opens what was found, asks OpenCode, and sends it answers.
+namespace bar
+
+/// Empties the box, which brings back the recent sessions.
+fn clear_prompt(mut s: State) {
+    s.prompt.query = ""
+    s.prompt.armed = .None
+    s.prompt.top = 0
+    s.prompt.need = ""
+    find_hits(mut s.prompt, s.ask)
+}
+
+fn take_hit(mut s: State, k: u64) needs { Win, Native, std.sys.Env } {
+    if k >= s.prompt.hits.len() { return }
+    let query = s.prompt.query.trim()
+    match s.prompt.hits[k] {
+        .Ask => { ask(mut s); return }
+        .Current => { s.prompt.talking = true; clear_prompt(mut s); return }
+        .Past(i) => { open_session(mut s, s.prompt.past[i].id.clone(), s.prompt.past[i].dir.clone()); return }
+        .Power(p) => {
+            let sure = !(p is .Restart | .ShutDown) || (s.prompt.armed is .Some(a) && a == p)
+            if !sure { s.prompt.armed = .Some(p); s.prompt.at = .Some(k); return }
+            Native.power(match p { .Lock => 0, .Sleep => 1, .Restart => 2, .ShutDown => 3 })
+        }
+        .App(i) => Native.launch(std.bytes.of_str(s.prompt.apps[i].id), std.bytes.of_str(s.prompt.apps[i].exe), 0)
+        .Files => Native.open(std.bytes.of_str("search-ms:query=${url_text(query)}"))
+        .Web => Native.open(std.bytes.of_str("https://www.google.com/search?q=${url_text(query)}"))
+    }
+    hide(mut s)
+}
+
+/// Sends what's typed to OpenCode and shows the answer as it's written.
+fn ask(mut s: State) needs { Native, std.sys.Env } {
+    let text = s.prompt.query.trim()
+    if text.is_empty() { return }
+    let follow_up = s.prompt.talking && !s.ask.id.is_empty()
+    let dir = if follow_up { s.ask.dir.clone() } else if s.prompt.folder.is_empty() { std.sys.Env.var("USERPROFILE") ?? "C:\\" } else { s.prompt.folder.clone() }
+    begin(mut s.ask, text, dir, follow_up)
+    if !s.ask.listening { start_job(JOB_LISTEN, listen_args()) }
+    s.prompt.talking = true
+    clear_prompt(mut s)
+    let _ = follow_ask(mut s)
+}
+
+/// Takes a choice for what OpenCode needs, and sends the answer once it's complete.
+fn take_choice(mut s: State, k: u64) needs { Native } {
+    let all = talk_choices(s.prompt, s.ask)
+    if s.prompt.need_in > 0 || k >= all.len() { return }
+    let typed = s.prompt.query.clone()
+    let pick = all[k].pick
+    let was = need_key(s.ask)
+    answer_need(mut s.ask, pick, typed)
+    // What's typed was for this, not for what comes next.
+    if pick is .Own || need_key(s.ask) != was { s.prompt.query = ""; s.prompt.at = .None }
+    if pick is .Always && need_at(s.ask) is .Some(_) {
+        // Shows what it covers, and that takes a second press.
+        let (lines, _) = talk_lines(s.ask)
+        s.prompt.top = last_top(lines.len(), NEED_ROWS)
+        s.prompt.need_in = NEED_WAIT
+    }
+    s.focus_in = 1
+    let _ = follow_ask(mut s)
+}
+
+/// Enter in an answer: takes the choice, replies, or opens the session if nothing is typed.
+fn submit_reply(mut s: State) needs { Win, Native, std.sys.Env } {
+    if need_at(s.ask) is .Some(i) && !s.ask.needs[i].odd {
+        if enter_takes(mut s.prompt, s.ask.needs[i]) is .Some(k) { take_choice(mut s, k) }
+        return
+    }
+    if need_at(s.ask) is .Some(_) { open_session(mut s, s.ask.id.clone(), s.ask.dir.clone()); return }
+    if !s.prompt.query.trim().is_empty() { ask(mut s) }
+    else if !s.ask.id.is_empty() { open_session(mut s, s.ask.id.clone(), s.ask.dir.clone()) }
+}
+
+fn open_session(mut s: State, id: str, dir: str) needs { Native } {
+    if s.ask.id == id { s.ask.seen = true }
+    Native.open_session(std.bytes.of_str(id), std.bytes.of_str(dir))
+    hide(mut s)
+}
+
+/// Reads what OpenCode has said since the last turn. Returns whether there was anything.
+fn follow_ask(mut s: State) -> bool needs { Native } {
+    if job_of(JOB_LIST) is .Done { take_past(mut s.prompt, s.ask, job_text(JOB_LIST)); Native.job_stop(JOB_LIST) }
+    let live = is_live(s.ask)
+    if live {
+        let was = stage_label(s.ask)
+        // How they're doing comes first, or their last lines could be missed.
+        let (send, listen) = (job_of(JOB_SEND), job_of(JOB_LISTEN))
+        let answers = job_text(JOB_SEND)
+        for line in answers.lines() { take_answer(mut s.ask, line) }
+        let events = job_text(JOB_LISTEN)
+        for line in events.lines() { take_event(mut s.ask, line) }
+        if advance(mut s.ask, send, listen) is .Some(args) { start_job(JOB_SEND, args) }
+        // Listening takes memory, so it stops with the answer. If it broke off, it starts again a bit later.
+        if !is_live(s.ask) { s.ask.listening = false }
+        if !is_live(s.ask) || s.ask.rest > 0 { Native.job_stop(JOB_LISTEN) }
+        else if s.ask.behind && job_of(JOB_LISTEN) is .Idle { start_job(JOB_LISTEN, listen_args()) }
+        if is_live(s.ask) && answers.is_empty() && events.is_empty() && was == stage_label(s.ask) { return false }
+    }
+    if !is_live(s.ask) && s.panel is .Prompt && s.prompt.talking { s.ask.seen = true }
+    live
+}
+
+/// Takes Windows' newest app list, unless the list is being used.
+fn load_launches(mut s: State) needs { Native } {
+    let rev = Native.apps_rev()
+    if rev == s.prompt.rev || (s.panel is .Prompt && !s.prompt.apps.is_empty()) { return }
+    s.prompt.rev = rev
+    let buf = std.Vec.filled<u8>(262144, 0)
+    let n = Native.apps_list(mut buf)
+    s.prompt.apps = parse_launches(text_of(buf, n))
+    if !s.prompt.talking { find_hits(mut s.prompt, s.ask) }
+}

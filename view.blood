@@ -94,12 +94,12 @@ fn popup_frame(s: State) -> (f32, f32, f32) {
 
 /// The popup's top edge. Preferences stay clear of the tallest bar, so their buttons don't move
 /// away from the pointer while the height changes.
-fn popup_top(s: State) -> f32 { s.top + if s.popup is .Prefs(_) { MAX_HEIGHT.to_f32() } else { bar_h(s.prefs) } + 4.0 }
+fn popup_top(s: State) -> f32 { s.top + if s.popup is .Prefs(_) { MAX_HEIGHT.to_f32() * (1.0 + EDGE_SHARE) } else { whole_h(s) } + 4.0 }
 
 /// The panel's left and top edge, width and height. The prompt opens over its box, quick settings
 /// below the bar at the right.
 fn panel_frame(s: State) -> (f32, f32, f32, f32) {
-    if s.panel is .Quick { return (s.left + s.width - QUICK_W - 4.0, s.top + bar_h(s.prefs) + 4.0, QUICK_W, quick_height(s)) }
+    if s.panel is .Quick { return (s.left + s.width - QUICK_W - 4.0, s.top + whole_h(s) + 4.0, QUICK_W, quick_height(s)) }
     let (x, w, h) = prompt_frame(s)
     (x, s.top + prompt_inset(s), w, h)
 }
@@ -107,12 +107,22 @@ fn panel_frame(s: State) -> (f32, f32, f32, f32) {
 /// How thick the marks under a running app are.
 const MARK_H: f32 = 2.0
 
-/// The line that ends the bar, a whole number of pixels.
-fn edge_h(s: State) -> f32 { std.f32.max(1.0, std.f32.round(s.scale)) / s.scale }
+/// The lit rim that ends the bar, a whole number of pixels.
+fn edge_h(s: State) -> f32 { std.f32.max(3.0, std.f32.round(bar_h(s.prefs) * EDGE_SHARE * s.scale)) / s.scale }
+
+/// The bar with its rim, a whole number of pixels.
+fn whole_h(s: State) -> f32 { std.f32.round(bar_h(s.prefs) * s.scale) / s.scale + edge_h(s) }
+
+/// The height of a window for content this high. Windows are whole points high, and stretch what they show
+/// if that isn't whole pixels too. Four points are both at every scale.
+fn window_h(content: f32) -> f32 { std.f32.ceil(content / 4.0) * 4.0 }
+
+/// The empty part of the bar's window, which is above the screen.
+fn spare_h(s: State) -> f32 { window_h(whole_h(s)) - whole_h(s) }
 
 /// The space above an app's icon, between it and its marks, and below those, on whole pixels.
 fn app_gaps(s: State) -> (f32, f32, f32) {
-    let rest = std.f32.round((bar_h(s.prefs) - edge_h(s) - icon_w(s.prefs) - MARK_H) * s.scale)
+    let rest = std.f32.round((bar_h(s.prefs) - icon_w(s.prefs) - MARK_H) * s.scale)
     let between = std.f32.round(rest / 4.0)
     let below = std.f32.round((rest - between) / 2.0)
     ((rest - between - below) / s.scale, between / s.scale, below / s.scale)
@@ -120,6 +130,9 @@ fn app_gaps(s: State) -> (f32, f32, f32) {
 
 fn cell_center(s: State, i: u64) -> f32 { s.left + apps_x(s.prefs) + cell_w(s.prefs) * (i.to_f32() + 0.5) }
 
+/// Lights up what's under the pointer without hiding the glass. Colors mix as light does, so on something
+/// this dark very little is enough.
+fn touched() -> ui.Color { ui.Color.from_rgb(0xffffff, 0.008) }
 fn ink() -> ui.Color { ui.Color.from_rgb(0xdc1f3a, 1.0) }
 fn white() -> ui.Color { ui.Color.from_rgb(0xffffff, 1.0) }
 fn paper() -> ui.Color { ui.Color.from_rgb(0xe6e6e6, 1.0) }
@@ -130,7 +143,7 @@ fn glyph_font(p: Prefs) -> ui.Font { ui.Font.sized(text_pt(p) + 2.0, GLYPHS) }
 
 /// A symbol from Segoe Fluent Icons in a full-height button.
 fn tool(mut v: ui.View<Msg>, key: str, glyph: str, font: ui.Font, w: f32, move msg: Msg) {
-    let cell = v.style(ui.Style { hover_bg: .Some(ui.Color.from_rgb(0x17171a, 1.0)), corners: .Sharp })
+    let cell = v.style(ui.Style { hover_bg: .Some(touched()), corners: .Sharp })
     let mark = v.style(ui.Style { color: .Some(quiet()), hover_color: .Some(white()), inherit_hover: true, font })
     v.row(key, ui.Box { w: .Fixed(w), h: .Fill, align: .Center, justify: .Center, style: cell }) { mut v => v.text("g", glyph, mark) }
     v.on_click(move msg)
@@ -168,7 +181,7 @@ fn draw_app(s: State, i: u64, mut v: ui.View<Msg>) {
     let badge = badge_w(s.prefs)
     let (top, between, _) = app_gaps(s)
     let bg: Option<ui.Color> = if target { .Some(ui.Color.from_rgb(0x3a3a40, 1.0)) } else if a.flash { .Some(ui.Color.from_rgb(0x4a0f1a, 1.0)) } else { .None }
-    let cell = v.style(ui.Style { bg, hover_bg: .Some(ui.Color.from_rgb(0x1c1c20, 1.0)), corners: .Sharp })
+    let cell = v.style(ui.Style { bg, hover_bg: .Some(touched()), corners: .Sharp })
     let icon = v.style(ui.Style {
         opacity: if on || a.flash || (running && a.creature is .Some(_)) { 1.0 } else if running { 0.8 } else { 0.5 }
         hover_opacity: .Some(1.0), inherit_hover: true
@@ -242,7 +255,7 @@ fn widget_input(widget: Widget, mut v: ui.View<Msg>) {
 }
 
 fn draw_status(s: State, mut v: ui.View<Msg>) {
-    let hover = ui.Color.from_rgb(0x17171a, 1.0)
+    let hover = touched()
     let cell = v.style(ui.Style { hover_bg: .Some(hover), corners: .Sharp })
     let glyph = v.style(ui.Style { color: .Some(paper()), font: glyph_font(s.prefs) })
     let text = v.style(ui.Style { color: .Some(paper()), font: bar_font(s.prefs) })
@@ -270,56 +283,66 @@ fn draw_status(s: State, mut v: ui.View<Msg>) {
 }
 
 fn draw_bar(s: State, mut v: ui.View<Msg>) {
-    let root = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x0a0a0a, 1.0)), clip_children: true })
-    let cell = v.style(ui.Style { hover_bg: .Some(ui.Color.from_rgb(0x17171a, 1.0)), corners: .Sharp })
+    let root = v.style(ui.Style { clip_children: true })
+
+    // Watched only until the blood flows. From then on it follows the pointer itself.
+    let still = drips(s) && !s.blood.flowing
+    v.col("window", ui.Box { h: .Fill }) { mut v =>
+        v.spacer("spare", .Fixed(1.0), .Fixed(spare_h(s)))
+        v.stack("root", ui.Box { h: .Fixed(whole_h(s)), style: root }) { mut v => draw_strip(s, mut v) }
+        v.on_click(.Splash)
+        v.on_input { move e =>
+            match e.kind {
+                .Down { button: .Right, .. } => .Send(.OpenBarMenu(e.x.to_i64()))
+                .Move => if still { .Send(.Stir) } else { .Pass }
+                _ => .Pass
+            }
+        }
+    }
+}
+
+/// What's on the bar, from the glass at the back to the blood at the front.
+fn draw_strip(s: State, mut v: ui.View<Msg>) {
+    let cell = v.style(ui.Style { hover_bg: .Some(touched()), corners: .Sharp })
     let text = v.style(ui.Style { color: .Some(paper()), font: bar_font(s.prefs) })
     let title = v.style(ui.Style { color: .Some(quiet()), font: bar_font(s.prefs) })
-    let edge = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x3a3a40, 1.0)), corners: .Sharp })
     let marks = ui.Font.sized(mark_w(s.prefs), GLYPHS)
     let count = s.apps.len()
     let gap = scaled(s.prefs, 16)
     let (box_x, box_w) = prompt_spot(s)
     let room = box_x - apps_end(s) - gap
-
-    // Watched only until the blood flows. From then on it follows the pointer itself.
-    let still = drips(s) && !s.blood.flowing
-    v.stack("root", ui.Box { h: .Fill, style: root }) { mut v =>
-        v.col("bar", ui.Box { h: .Fill }) { mut v =>
-            v.row("strip", ui.Box { h: .Fill, align: .Center }) { mut v =>
-                tool(mut v, "views", "\u{E7C4}", marks, cell_w(s.prefs), .Key(VK_TAB))
-                v.spacer("lead", .Fixed(scaled(s.prefs, 10)), .Fixed(1.0))
-                for i in 0..count { draw_app(s, i, mut v) }
-                v.spacer("mid", .Fixed(gap), .Fixed(1.0))
-                // As wide as the space before the box, which stays put when the title changes.
-                v.row("window", ui.Box { w: .Fixed(std.num.max(0.0, box_x - apps_end(s))), h: .Fill, align: .Center }) { mut v =>
-                    if s.prefs.title && room > 60.0 { v.text("title", clip(s.active_title, (room / (text_pt(s.prefs) * LETTER)).to_u64()), title) }
-                }
-                draw_prompt_box(s, box_w, mut v)
-                v.space()
-                if !s.tray.is_empty() {
-                    tool(mut v, "tray", "\u{E70D}", glyph_font(s.prefs), scaled(s.prefs, 22), .Still)
-                    v.on_input { move e => if e.kind is .Down { .. } { .Send(.OpenTray((e.rect.x + e.rect.w / 2.0).to_i64())) } else { .Pass } }
-                }
-                draw_status(s, mut v)
-                v.row("clock", ui.Box { w: .Hug, h: .Fill, align: .Center, pad: ui.Insets.xy(scaled(s.prefs, 10), 0.0), style: cell }) { mut v => v.text("t", s.clock, text) }
-                widget_input(.Clock, mut v)
-                v.row("desktop", ui.Box { w: .Fixed(10.0), h: .Fill, align: .Center, style: cell }) { mut v =>
-                    v.rect("line", ui.Box { w: .Fixed(1.0), h: .Fixed(scaled(s.prefs, 14)), style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x444444, 1.0)) }) })
-                }
-                v.on_click(.Key(KEY_D))
+    draw_glass(s, mut v)
+    v.col("bar", ui.Box { h: .Fill }) { mut v =>
+        v.row("strip", ui.Box { h: .Fill, align: .Center }) { mut v =>
+            // It reaches into the corner of the screen, which is easy to hit. A lit up button wouldn't fit the bar's shape.
+            v.row("views", ui.Box { w: .Fixed(end_w(s.prefs) + cell_w(s.prefs)), h: .Fill, align: .Center, justify: .Center, pad: ui.Insets { left: end_w(s.prefs), top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                v.text("g", "\u{E7C4}", v.style(ui.Style { color: .Some(quiet()), hover_color: .Some(white()), inherit_hover: true, font: marks }))
             }
-            v.rect("edge", ui.Box { h: .Fixed(edge_h(s)), style: edge })
+            v.on_click(.Key(VK_TAB))
+            v.spacer("lead", .Fixed(scaled(s.prefs, 10)), .Fixed(1.0))
+            for i in 0..count { draw_app(s, i, mut v) }
+            v.spacer("mid", .Fixed(gap), .Fixed(1.0))
+            // As wide as the space before the box, which stays put when the title changes.
+            v.row("window", ui.Box { w: .Fixed(std.num.max(0.0, box_x - apps_end(s))), h: .Fill, align: .Center }) { mut v =>
+                if s.prefs.title && room > 60.0 { v.text("title", clip(s.active_title, (room / (text_pt(s.prefs) * LETTER)).to_u64()), title) }
+            }
+            draw_prompt_box(s, box_w, mut v)
+            v.space()
+            if !s.tray.is_empty() {
+                tool(mut v, "tray", "\u{E70D}", glyph_font(s.prefs), scaled(s.prefs, 22), .Still)
+                v.on_input { move e => if e.kind is .Down { .. } { .Send(.OpenTray((e.rect.x + e.rect.w / 2.0).to_i64())) } else { .Pass } }
+            }
+            draw_status(s, mut v)
+            v.row("clock", ui.Box { w: .Hug, h: .Fill, align: .Center, pad: ui.Insets.xy(scaled(s.prefs, 10), 0.0), style: cell }) { mut v => v.text("t", s.clock, text) }
+            widget_input(.Clock, mut v)
+            v.row("desktop", ui.Box { w: .Fixed(10.0 + end_w(s.prefs)), h: .Fill, align: .Center, pad: ui.Insets { left: 4.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                v.rect("line", ui.Box { w: .Fixed(1.0), h: .Fixed(scaled(s.prefs, 14)), style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x444444, 1.0)), hover_bg: .Some(white()), inherit_hover: true }) })
+            }
+            v.on_click(.Key(KEY_D))
         }
-        if s.blood.flowing { draw_blood(s.blood, basin_of(s), edge_h(s), mut v) }
+        v.spacer("edge", .Fixed(1.0), .Fixed(edge_h(s)))
     }
-    v.on_click(.Splash)
-    v.on_input { move e =>
-        match e.kind {
-            .Down { button: .Right, .. } => .Send(.OpenBarMenu(e.x.to_i64()))
-            .Move => if still { .Send(.Stir) } else { .Pass }
-            _ => .Pass
-        }
-    }
+    if s.blood.flowing { draw_blood(s.blood, basin_of(s), ends(s, 1.0), mut v) }
 }
 
 fn draw_preview(s: State, i: u64, w: f32, mut v: ui.View<Msg>) {

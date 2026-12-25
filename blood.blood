@@ -264,18 +264,14 @@ fn surface_of(b: Blood, basin: Basin, first: i64, cols: u64, rows: u64) -> Vec<f
     field
 }
 
-/// Draws over the whole bar, `line` being the thickness of the line at its bottom.
-fn draw_blood(b: Blood, basin: Basin, line: f32, mut v: ui.View<Msg>) {
+/// Draws over the whole bar, whose ends are cut like `cut`.
+fn draw_blood(b: Blood, basin: Basin, cut: Cut, mut v: ui.View<Msg>) {
     let c = basin.cell
     v.canvas("pace", ui.Size { w: 1.0, h: 1.0 }) { mut c, _ =>
         // A stroke that changes with time keeps frames coming at the display's own pace.
         c.line(ui.canvas.Pt.new(0.0, 0.5), ui.canvas.Pt.new(1.0, 0.5), ui.canvas.StrokeStyle { ink: ui.Color.from_rgb(0x0a0a0a, 0.02), drift: .Breathe { period_ns: 1000000000, low: 0.5 } })
     }
     v.col("blood", ui.Box { w: .Fixed(basin.w), h: .Fill }) { mut v =>
-        for i in 0..b.soaked.len() {
-            let wet = b.soaked[i]
-            if wet > 0.0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(i.to_f32() * c, basin.floor, c, line), fill: blend(0x3a3a40, 0xdc1f3a, std.f32.min(1.0, wet * 1.3)) }) }
-        }
         if b.beads.is_empty() { return }
         let lo = basin.w
         let hi: f32 = 0.0
@@ -291,6 +287,8 @@ fn draw_blood(b: Blood, basin: Basin, line: f32, mut v: ui.View<Msg>) {
                 let at = y * cols + x
                 let thick = field[at]
                 if thick < 0.2 { continue }
+                let mid = (first.to_f32() + x.to_f32() + 0.5) * c
+                if to_edge(cut, std.f32.min(mid, basin.w - mid), cut.tall - (y.to_f32() + 0.5) * c).0 < 0.0 { continue }
                 let left = if x > 0 { field[at - 1] } else { 0.0 }
                 let right = if x + 1 < cols { field[at + 1] } else { 0.0 }
                 let up = if y > 0 { field[at - cols] } else { 0.0 }
@@ -310,4 +308,33 @@ fn draw_blood(b: Blood, basin: Basin, line: f32, mut v: ui.View<Msg>) {
             }
         }
     }
+}
+
+fn drips(s: State) -> bool { s.prefs.drip && s.lively && !s.hidden }
+
+fn basin_of(s: State) -> Basin {
+    let k = bar_h(s.prefs) / FULL_SIZE.to_f32()
+    Basin { w: s.width, floor: whole_h(s) - edge_h(s), cell: std.f32.max(1.0, std.f32.round(1.4 * k * s.scale)) / s.scale, k }
+}
+
+/// The pointer in points from the bar's top left corner, if it's over the bar.
+fn over_bar(s: State) -> Option<(f32, f32)> needs { Win } {
+    let at = Cursor {}
+    if Win.cursor(mut at) == 0 { return .None }
+    let x = at.x.to_f32() / s.scale - s.left
+    let y = at.y.to_f32() / s.scale - s.top
+    if x >= 0.0 && y >= 0.0 && x < s.width && y < whole_h(s) { .Some((x, y)) } else { .None }
+}
+
+/// Moves the blood on to the time `now`. True if the bar needs drawing again.
+fn flow(mut s: State, now: u64) -> bool needs { Win } {
+    if !s.blood.flowing { return false }
+    if !drips(s) { s.blood = Blood {}; return true }
+    // Drawing waits for the display, so this only skips messages that come in a burst.
+    let passed = now.saturating_sub(s.blood.last_ns)
+    if passed < FRAME_NS { return false }
+    s.blood.last_ns = now
+    let dt = std.f32.min(0.034, passed.to_f64().to_f32() / 1000000000.0)
+    bleed(mut s.blood, over_bar(s), basin_of(s), dt)
+    true
 }

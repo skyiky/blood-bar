@@ -135,6 +135,8 @@ const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33
 const DWMWA_BORDER_COLOR: u32 = 34
 const DWMWCP_ROUND: u32 = 2
 const DWMWA_COLOR_NONE: u32 = 0xFFFFFFFE
+const DWMWA_SYSTEMBACKDROP_TYPE: u32 = 38
+const DWMSBT_NONE: u32 = 1
 const SW_MINIMIZE: i32 = 6
 const SW_RESTORE: i32 = 9
 const SPI_GETWORKAREA: u32 = 0x30
@@ -221,6 +223,9 @@ fn round_window(hwnd: u64) needs { Win } {
     let _ = Win.set_dwm_attribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, [DWMWCP_ROUND], 4)
     let _ = Win.set_dwm_attribute(hwnd, DWMWA_BORDER_COLOR, [DWMWA_COLOR_NONE], 4)
 }
+
+/// Leaves what a window doesn't draw empty, where Windows would put a tinted copy of the wallpaper.
+fn clear_window(hwnd: u64) needs { Win } { let _ = Win.set_dwm_attribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, [DWMSBT_NONE], 4) }
 
 /// Finds one of the bar's own windows by its title.
 fn own_window(name: str) -> u64 needs { Win } {

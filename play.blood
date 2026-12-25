@@ -1,0 +1,109 @@
+/// Tries the bar without showing it. It runs a script, one step per line, and saves pictures. Nothing
+/// opens on screen and the keys and clicks are its own, so the PC stays free to use.
+namespace bar
+
+const PLAY_WIDTH: f32 = 1920.0
+/// How long to wait for OpenCode, in turns.
+const PLAY_PATIENCE: u64 = 1800
+
+fn play_key(name: str) -> i32 {
+    match name {
+        "enter" => ui.engine.HOST_KEY_ENTER
+        "esc" => ui.engine.HOST_KEY_ESCAPE
+        "back" => ui.engine.HOST_KEY_BACKSPACE
+        "up" => ui.engine.HOST_KEY_UP
+        _ => ui.engine.HOST_KEY_DOWN
+    }
+}
+
+fn whole(text: str) -> i64 { std.num.parse_i64(text.trim()) ?? 0 }
+
+/// Sends an event to the panel, or to the bar while there's none.
+fn poke(s: State, mut r: ui.app.Runner<Pane, Msg>, kind: u32, a: i32, b: i32) needs { ui.WindowHost } {
+    let pane: Pane = if s.panel is .None { .Bar } else { .Panel }
+    let _ = r.with_window(pane) { mut w => let _ = w.post_event(kind, 0, a, b) }
+}
+
+/// Runs a step. Returns whether it's done, or has to be tried again next turn.
+fn play_step(mut s: State, mut r: ui.app.Runner<Pane, Msg>, line: str) -> bool needs { Win, Native, std.sys.Fs, std.sys.Env, std.sys.Stdio, ui.WindowHost } {
+    let part = line.split(" ")
+    let what = part[0].clone()
+    let rest = line[what.len()..line.len()].trim()
+    match what {
+        "size" => { s.prefs = resized(s.prefs, .Bar, whole(rest)); r.invalidate_all() }
+        "open" => { open_panel(mut s, .Prompt); s.prompt.talking = wants_look(s.ask) }
+        "close" => hide(mut s)
+        // A question that only exists here, for events made up in the script.
+        "pretend" => { s.ask = Ask { stage: .Working, id: "ses_play", dir: "D:\\source", question: rest.clone(), listening: true }; s.prompt.talking = true }
+        "event" => take_event(mut s.ask, "data: $rest")
+        // A real session, for the next question to go to.
+        "session" => { s.ask = Ask { stage: .Done, id: part[1].clone(), dir: part[2].clone(), question: "Play" }; s.prompt.talking = true }
+        "resume" => { s.kept = std.sys.Fs.read_text(ask_path(s)) ?? ""; s.ask = resume(s.kept) }
+        "type" => for c in rest.chars() { poke(s, mut r, ui.engine.EV_TEXT, 0, c.to_i32()) }
+        "key" => poke(s, mut r, ui.engine.EV_KEY, play_key(rest), 0)
+        // In points from the window's top left corner. Events count in sixteenths.
+        "move" | "click" => {
+            let (x, y) = ((whole(part[1]) * 16).to_i32(), (whole(part[2]) * 16).to_i32())
+            poke(s, mut r, ui.engine.EV_MOVE, x, y)
+            if what == "click" { poke(s, mut r, ui.engine.EV_DOWN, x, y); poke(s, mut r, ui.engine.EV_UP, x, y) }
+        }
+        // In points from the bar's top left corner.
+        "splash" => splash(mut s.blood, (whole(part[1]).to_f32(), whole(part[2]).to_f32()), basin_of(s).k)
+        "stop" => stop(mut s.ask)
+        "wait" => return stage_label(s.ask) == rest
+        "say" => {
+            let about = if need_at(s.ask) is .Some(i) { "${text_line(need_lines(s.ask.needs[i], reply_cols()))} [${s.ask.needs.len()}]" } else { "" }
+            std.sys.Stdio.eprintln("$rest: ${stage_label(s.ask)} | typed '${s.prompt.query}' | chosen ${if s.prompt.at is .Some(k) { "$k" } else { "none" }} | $about | ${s.ask.reply}${s.ask.error}")
+        }
+        "shot" => {
+            let pane: Pane = if s.panel is .None { .Bar } else { .Panel }
+            let ok = false
+            let _ = r.with_window(pane) { mut w => ok = w.screenshot("${s.dir}\\$rest.png") }
+            if !ok { std.sys.Stdio.eprintln("no picture for $rest") }
+        }
+        _ => std.sys.Stdio.eprintln("unknown step: $line")
+    }
+    true
+}
+
+fn text_line(lines: Vec<Line>) -> str {
+    let out = ""
+    for l in lines { if !out.is_empty() { out.push(" / ") }; out.push(l.text) }
+    out
+}
+
+/// `play.exe script.txt folder`: the pictures go to the folder.
+fn run_script() -> u8 needs { Win, Native, std.sys.Fs, std.sys.Env, std.sys.Stdio, ui.WindowHost } {
+    Native.init()
+    let script = std.sys.Fs.read_text(std.sys.Env.arg(0) ?? "") ?? ""
+    let steps: Vec<str> = []
+    for line in script.lines() { if !line.trim().is_empty() && !line.starts_with("//") { steps.push(line.trim().clone()) } }
+    let s = State { scale: 2.0, width: PLAY_WIDTH, dir: std.sys.Env.arg(1) ?? ".", clock: "2026-01-01  12:00" }
+    let r = ui.app.Runner.open_headless<Pane, Msg>()
+    defer r.close()
+    r.font(GLYPHS, "Segoe Fluent Icons")
+    let (at, rest, waited): (u64, u64, u64) = (0, 6, 0)
+    let ticks: u64 = 0
+    while r.next(mut s, { s, mut sh => lay_windows(s, mut sh) }, { pane, s, mut v => draw_pane(pane, s, mut v) }, { mut s, move msg, mut cmds =>
+        // Without looking at Windows, whose apps and pointer have nothing to do with this.
+        if msg is .Tick { s.pulse += 1 } else { update(mut s, msg, mut cmds) }
+    }) {
+        // Anything but 0 says that it's open.
+        s.panel_hwnd = if s.panel is .None { 0 } else { 1 }
+        renew(mut s, mut r)
+        if ticks == s.pulse { continue }
+        ticks = s.pulse
+        if s.prompt.need_in > 0 { s.prompt.need_in -= 1 }
+        if s.ask.rest > 0 && ticks % 5 == 0 { s.ask.rest -= 1 }
+        if rest > 0 { rest -= 1; continue }
+        if at >= steps.len() { r.request_quit(); continue }
+        let step = steps[at].clone()
+        if step.starts_with("rest ") { rest = whole(step[5..step.len()]).to_u64(); at += 1; continue }
+        if play_step(mut s, mut r, step) { at += 1; rest = 4; waited = 0 } else {
+            waited += 1
+            if waited > PLAY_PATIENCE { std.sys.Stdio.eprintln("gave up at: $step (${stage_label(s.ask)})"); at = steps.len() }
+        }
+    }
+    Native.job_stop(JOB_LISTEN)
+    0
+}

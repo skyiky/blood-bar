@@ -22,13 +22,17 @@ Creatures sleep until you use them. The one in use is crimson, blinks and watche
 
 A crimson mark is the active app. A dark red button wants attention. A button that fills from the left shows progress, in crimson if it failed. Badges sit on the icon's corner, even if they're turned off in Windows. The bar hides while a fullscreen app is in front.
 
+The bar is one piece of dark glass that gets lighter towards the bottom and ends in a lit rim. A small gap with a soft shadow separates it from the windows below. Its sides lean in from the corners of the screen to the rounded lower corners. Blood that lands there shines through in red until it dries.
+
 ## The box
 
 Type an app's name, a word in it or its initials, and press Enter to open it. When no app matches, Enter asks OpenCode instead. Ctrl+Enter always asks. The list also searches your files and the web, and typing `lock`, `sleep`, `restart` or `shut down` does that. The last two need a second Enter.
 
-The answer appears under the box as it's written. Type again to reply, or press Enter with nothing typed to continue in the terminal. You can close the box while OpenCode works. The bar then shows what it's doing, and turns dark red when the answer is ready or OpenCode needs you. Permissions and questions are answered in the terminal.
+The answer appears under the box as it's written. Type again to reply, or press Enter with nothing typed to continue in the terminal. You can close the box while OpenCode works. The bar then shows what it's doing, and turns dark red when the answer is ready or OpenCode needs you. A click on it then goes straight to what it needs. If the bar restarts or loses OpenCode for a moment, it finds the question again, along with anything that's waiting.
 
-Questions run in the folder of your latest OpenCode session. Tab changes it. With nothing typed, the box lists recent sessions, and choosing one opens it in the terminal. The bar follows one question at a time. Asking another leaves the first one running in OpenCode.
+Permissions and questions are answered in the box too. You see the command or change first, then choose with a click, or the arrows and Enter. Enter only takes what you chose with the arrows, never what the pointer is on, so a stray Enter doesn't allow anything. While you've typed something, you can only refuse. **Always allow** shows what it would cover and takes a second press. **Don't allow** stops OpenCode, unless you type what it should do instead. For a question, choose an option or type your own answer. The few kinds of question that don't fit are left to the terminal.
+
+What you ask runs in the folder of your latest OpenCode session. Tab changes it. With nothing typed, the box lists recent sessions, and choosing one opens it in the terminal. The bar follows one question at a time. Asking another leaves the first one running in OpenCode.
 
 This uses the `opencode` command, so it needs OpenCode 2 and uses its default model and permissions. The bar never reads OpenCode's password.
 
@@ -44,7 +48,7 @@ The bar hides it but keeps it running, because tray icons, badges and notificati
 
 ## Preferences
 
-Right-click an empty part of the bar and choose **Preferences**. Drag anywhere on a slider, or scroll over it. **Size** scales the whole bar together: its height, icons, text and badges. **Spacing** is the room between icons. The bar changes as you drag, and other windows move to fit when you let go. The proportions are in `prefs.blood`, where 100% is a bar 42 points high with 30 point icons and 13 point text. The switches cover creatures, their colors and movement, the window title, the blood that drips from the mouse, the Windows key, the Windows taskbar and starting at login. The blood also stays off when animations are turned off in Windows.
+Right-click an empty part of the bar and choose **Preferences**. Drag anywhere on a slider, or scroll over it. **Size** scales the whole bar together: its height, icons, text and badges. **Spacing** is the room between icons. The bar changes as you drag, and other windows move to fit when you let go. The proportions are in `prefs.blood`, where 100% is a bar 42 points high, plus 3 for its rim, with 30 point icons and 13 point text. The switches cover creatures, their colors and movement, the window title, the blood that drips from the mouse, the Windows key, the Windows taskbar and starting at login. The blood also stays off when animations are turned off in Windows.
 
 Everything except starting at login is saved in `%LOCALAPPDATA%\BloodBar\settings.txt`.
 
@@ -69,9 +73,29 @@ To use your own icon for any app, put a PNG named after the app, such as `Google
 
 This needs Blood 0.0.22 in `%LOCALAPPDATA%\Programs\Blood`, LLVM 23 in `%LOCALAPPDATA%\Programs\LLVM-23`, and Visual Studio's C++ tools with the Windows SDK. Use `.\dev.ps1` for other Blood commands, such as `.\dev.ps1 check`.
 
+To try the box without using the screen, mouse or keyboard, write a script and run it with `play.exe`. It prints what `say` asks for and saves pictures in the folder. `play.blood` lists the steps.
+
+```powershell
+.\dev.ps1 build bar.play.main -o play.exe
+.\play.exe script.txt pictures
+```
+
+```text
+pretend Look something up
+open
+event {"type":"permission.asked","data":{"id":"per_1","sessionID":"ses_play","action":"webfetch","resources":["https://example.com"]}}
+rest 14
+key down
+say after one arrow
+shot request
+```
 | File | Contents |
 | --- | --- |
 | `main.blood` | State, messages and the app loop |
+| `open.blood` | Finding open windows, and switching, starting and closing apps |
+| `popups.blood` | Opening and closing previews, menus and the two panels |
+| `pictures.blood` | Icons, creatures, badges and live previews |
+| `store.blood` | Loading and saving pins, preferences and the open question |
 | `apps.blood` | Grouping, ordering and pins |
 | `creatures.blood` | The creatures, which app gets which, and their faces |
 | `paint.blood` | Turns SVG paths into pictures |
@@ -79,8 +103,11 @@ This needs Blood 0.0.22 in `%LOCALAPPDATA%\Programs\Blood`, LLVM 23 in `%LOCALAP
 | `view.blood` | The bar, previews and menus |
 | `prefs.blood` | Preferences: limits, saving and the panel |
 | `blood.blood` | The blood that follows the mouse: how it moves, and drawing it as small squares |
+| `glass.blood` | The glass the bar is made of: its light, its rim and corners, its shadow, and the red of the blood |
 | `prompt.blood` | The box and its panel: finding apps, recent sessions and the answer |
+| `talk.blood` | What the box does with a choice or a question |
 | `ask.blood` | Requests to OpenCode, its events, and laying out the answer |
+| `needs.blood` | Permissions and questions from OpenCode: reading, showing and answering them |
 | `quick.blood` | The quick settings panel: volume, brightness and Wi-Fi |
 | `win.blood` | Win32 calls and window filtering |
 | `native.c` | What Blood can't reach yet: right and middle clicks, COM (icons, app IDs, volume) and live previews |
@@ -88,3 +115,4 @@ This needs Blood 0.0.22 in `%LOCALAPPDATA%\Programs\Blood`, LLVM 23 in `%LOCALAP
 | `panels.c` | What the two panels need from Windows: the app list, the Windows key, brightness, power and Wi-Fi |
 | `tray.c` | Tray icons, badges and progress from other apps |
 | `bar_tests.blood` | Tests |
+| `play.blood` | Tries the bar off screen |

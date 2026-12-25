@@ -1,0 +1,138 @@
+/// What's open: finding the windows, tray icons and badges, and switching, starting and closing apps.
+namespace bar
+
+fn identify(mut known: Vec<Known>, hwnd: u64) -> u64 needs { Native } {
+    for i in 0..known.len() {
+        if known[i].hwnd == hwnd {
+            known[i].age += 1
+            if known[i].age == 2 || known[i].age == 8 {
+                known[i].id = app_id_of(hwnd)
+                known[i].exe = app_exe_of(hwnd)
+            }
+            return i
+        }
+    }
+    known.push(Known { hwnd, id: app_id_of(hwnd), exe: app_exe_of(hwnd) })
+    known.len() - 1
+}
+
+/// Reads the open windows, the active one, the work area and the clock.
+fn scan(mut s: State) needs { Win, Native } {
+    let found: Vec<Found> = []
+    let hwnd = Win.top_window(0)
+    for _ in 0..4096u64 {
+        if hwnd == 0 { break }
+        if is_app_window(hwnd) {
+            let title = title_of(hwnd)
+            if !title.is_empty() {
+                let k = identify(mut s.known, hwnd)
+                found.push(Found { hwnd, title: move title, id: s.known[k].id.clone(), exe: s.known[k].exe.clone() })
+            }
+        }
+        hwnd = Win.get_window(hwnd, GW_HWNDNEXT)
+    }
+    s.known.retain { k =>
+        let open = false
+        for f in found { if f.hwnd == k.hwnd { open = true } }
+        open
+    }
+    let before: u64 = if s.popup is .Preview(i) { s.apps[i].tasks.len() } else { 0 }
+    let order = order_of(s.apps)
+    for id in sync(mut s.apps, found) { s.unused.push(id) }
+    // Positions now mean different apps.
+    if order != order_of(s.apps) {
+        s.drag = .None
+        s.hover = .None
+    }
+    scan_tray(mut s)
+    for i in 0..s.apps.len() {
+        if s.apps[i].name.is_empty() {
+            let name = app_name_of(s.apps[i].id, s.apps[i].exe)
+            s.apps[i].name = if name.is_empty() { s.apps[i].id.clone() } else { move name }
+        }
+    }
+    follow(mut s)
+    if s.popup is .Preview(i) && s.apps[i].tasks.len() != before { s.popup_rev += 1 }
+
+    s.active = Win.foreground()
+    // While a panel is open, the app behind it still counts as the one in use.
+    if s.panel_hwnd != 0 && s.active == s.panel_hwnd { s.active = s.behind }
+    // Windows can leave a window that was just minimized in front.
+    if Win.is_iconic(s.active) != 0 { s.active = 0 }
+    s.active_app = app_of(s.apps, s.active)
+    s.active_title = if s.active_app is .Some(_) { title_of(s.active) } else { "" }
+    loop {
+        let flashed = Native.take_flash()
+        if flashed == 0 { break }
+        if app_of(s.apps, flashed) is .Some(i) { s.apps[i].flash = true }
+    }
+    if s.active_app is .Some(i) { s.apps[i].flash = false }
+
+    s.hidden = is_fullscreen(s.active)
+    if s.hidden { hide(mut s) }
+    let work = work_area()
+    s.left = work.left.to_f32() / s.scale
+    s.width = (work.right - work.left).to_f32() / s.scale
+    let t = SystemTime {}
+    Win.local_time(mut t)
+    s.clock = "${t.year}-${two(t.month)}-${two(t.day)}  ${two(t.hour)}:${two(t.minute)}"
+}
+
+/// Reads tray icons, badges and progress.
+fn scan_tray(mut s: State) needs { Native } {
+    s.pulse += 1
+    let pairs = std.Vec.filled<u64>(128, 0)
+    let count = Native.tray_list(mut pairs)
+    for id in sync_tray(mut s.tray, pairs, count) { s.unused.push(id) }
+    if s.popup is .TrayList(_) { if s.tray.is_empty() { hide(mut s) } else { name_tray(mut s) } }
+    for i in 0..s.apps.len() {
+        let progress = Button {}
+        s.apps[i].badge_from = 0
+        s.apps[i].badge_rev = 0
+        for t in s.apps[i].tasks {
+            let b = button_of(t.hwnd)
+            progress = worse(progress, b)
+            if b.badge != 0 { s.apps[i].badge_from = t.hwnd; s.apps[i].badge_rev = b.badge }
+        }
+        s.apps[i].progress = progress
+    }
+}
+
+/// Names the tray icons after their tooltip, or their app if they have none.
+fn name_tray(mut s: State) needs { Native } {
+    for i in 0..s.tray.len() {
+        let tip = tray_tip_of(s.tray[i].key)
+        if !tip.is_empty() { s.tray[i].name = move tip }
+        else if s.tray[i].name.is_empty() { s.tray[i].name = app_name_of("", app_exe_of(Native.tray_window(s.tray[i].key))) }
+    }
+}
+
+/// Switches to a window, or minimizes it if it's already in front.
+fn pick(hwnd: u64, toggle: bool) needs { Win } {
+    let small = Win.is_iconic(hwnd) != 0
+    if toggle && !small && Win.foreground() == hwnd {
+        // Some apps, such as Teams, stay active when minimized, and typing would go nowhere.
+        let next = window_below(hwnd)
+        if next != 0 { let _ = Win.set_foreground(next) }
+        let _ = Win.show_async(hwnd, SW_MINIMIZE)
+        return
+    }
+    if small { let _ = Win.show_async(hwnd, SW_RESTORE) }
+    let _ = Win.set_foreground(hwnd)
+}
+
+fn start(a: App, admin: u32) needs { Native } {
+    Native.launch(std.bytes.of_str(a.id), std.bytes.of_str(a.exe), admin)
+}
+
+fn close(hwnd: u64) needs { Win } { let _ = Win.post(hwnd, WM_SYSCOMMAND, SC_CLOSE, 0) }
+
+fn click(mut s: State, i: u64) needs { Win, Native } {
+    let open = s.popup is .Preview(k) && k == i && s.popup_stays
+    hide(mut s)
+    s.hover_done = true
+    let n = s.apps[i].tasks.len()
+    if n == 0 || Win.key_state(VK_SHIFT) < 0 { start(s.apps[i], 0) }
+    else if n == 1 { pick(s.apps[i].tasks[0].hwnd, true) }
+    else if !open { show(mut s, .Preview(i), true) }
+}
