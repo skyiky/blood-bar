@@ -9,7 +9,7 @@ Package {
         symbols: [
             "GetTopWindow", "GetWindow", "FindWindowW", "IsWindowVisible", "IsIconic", "IsZoomed",
             "GetWindowTextW", "GetWindowLongPtrW", "GetWindowRect", "GetForegroundWindow",
-            "SetForegroundWindow", "ShowWindowAsync", "GetSystemMetrics", "GetDpiForSystem",
+            "SetForegroundWindow", "ShowWindowAsync",
             "GetLocalTime", "DwmGetWindowAttribute", "DwmSetWindowAttribute", "SystemParametersInfoW", "PostMessageW", "GetAsyncKeyState", "GetCursorPos", "bar_*",
         ]
         windows: Link {

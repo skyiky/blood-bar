@@ -34,9 +34,6 @@ struct Toasts {
     rested: i64 = 0
     /// The pointer is on the card with all of its text.
     near: bool = false
-    icon: ui.ImageId = ui.ImageId.none()
-    /// The notification the picture was made for.
-    drawn: i64 = 0
 }
 
 fn has_note(notes: Vec<Note>, id: i64) -> bool {
@@ -67,7 +64,8 @@ fn collect_toasts(mut s: State) {
     s.toasts.waited = 0
 }
 
-fn has_room(s: State) -> bool { prompt_spot(s).1 >= PROMPT_MIN }
+/// Whether the box on this screen has space for one.
+fn has_room(s: State, n: u64) -> bool { prompt_spot(s, s.screens[n]).1 >= PROMPT_MIN }
 
 /// Shows the next one when its time comes, and lets it go again. `over` means the pointer is on it, or
 /// where it would appear.
@@ -77,7 +75,7 @@ fn watch_toast(mut s: State, step: i64, over: bool) {
         s.toasts.waited += step
         if s.toasts.waited > TOAST_WAIT_MS || s.prefs.quiet || !s.prefs.popups { s.toasts.queue = []; return }
         // Never under the pointer, where it could take a click meant for the box.
-        if over || s.hidden || !(s.panel is .None) || !(s.popup is .None) { return }
+        if over || all_hidden(s) || !(s.panel is .None) || !(s.popup is .None) { return }
         let next = s.toasts.queue[0].clone()
         s.toasts.queue = s.toasts.queue[1..].to_vec()
         if !has_note(s.day.notes, next.id) { return }
@@ -85,7 +83,7 @@ fn watch_toast(mut s: State, step: i64, over: bool) {
         s.toasts.left = if s.toasts.queue.is_empty() { TOAST_MS } else { TOAST_SHORT_MS }
         s.toasts.rested = 0
         s.toasts.leaving = false
-        if !has_room(s) { show(mut s, .Note, false) }
+        if !has_room(s, s.over) { show(mut s, .Note, false) }
         return
     }
     if s.toasts.leaving { return }
@@ -94,25 +92,28 @@ fn watch_toast(mut s: State, step: i64, over: bool) {
         s.toasts.rested += step
         if s.toasts.rested >= TOAST_REST_MS && s.popup is .None && s.panel is .None { show(mut s, .Note, false) }
     } else { s.toasts.rested = 0; s.toasts.left -= step }
-    if s.toasts.left <= 0 || s.hidden || s.panel is .Prompt || !has_note(s.day.notes, s.toasts.note.id) {
+    if s.toasts.left <= 0 || all_hidden(s) || s.panel is .Prompt || !has_note(s.day.notes, s.toasts.note.id) {
         s.toasts.leaving = true
         if s.popup is .Note { hide(mut s) }
     }
 }
 
+/// The pointer is over the box, on any screen.
 fn over_box(s: State) -> bool needs { Win } {
-    let .Some(at) = over_bar(s) else { return false }
-    let (x, w) = prompt_spot(s)
+    let c = s.screens[s.over]
+    let .Some(at) = over_bar(s.prefs, c) else { return false }
+    let (x, w) = prompt_spot(s, c)
     at.0 >= x && at.0 < x + w
 }
 
-/// Uploads the picture of the app it came from. Returns whether it changed.
-fn refresh_toast(mut s: State, mut w: ui.Window) -> bool needs { Native, ui.WindowHost } {
-    if s.toasts.drawn == s.toasts.note.id || s.toasts.note.id == 0 { return false }
-    s.toasts.drawn = s.toasts.note.id
-    let size = (toast_icon(s.prefs) * s.scale).to_u64()
-    if app_picture(s, s.toasts.note.app, size) is .Some(px) { s.toasts.icon = w.replace_image(s.toasts.icon, px, size, size) }
-    else { s.unused.push(s.toasts.icon); s.toasts.icon = ui.ImageId.none() }
+/// Uploads the picture of the app it came from for a screen. Returns whether it changed.
+fn refresh_toast(mut s: State, n: u64, mut w: ui.Window) -> bool needs { Native, ui.WindowHost } {
+    if s.screens[n].news_of == s.toasts.note.id || s.toasts.note.id == 0 { return false }
+    s.screens[n].news_of = s.toasts.note.id
+    let size = (toast_icon(s.prefs) * s.screens[n].scale).to_u64()
+    let old = s.screens[n].news
+    if app_picture(s, s.toasts.note.app, size) is .Some(px) { s.screens[n].news = w.replace_image(old, px, size, size) }
+    else { s.unused.push((n, old)); s.screens[n].news = ui.ImageId.none() }
     true
 }
 
@@ -127,20 +128,20 @@ fn toast_caption(n: Note, named: bool) -> Caption {
     Caption { main: if named { "${n.name}: $main" } else { move main }, more: one_line(n.body) }
 }
 
-/// The notification in the box, which is `w` wide.
-fn draw_toast(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
+/// The notification in the box, which is `w` wide, with the picture of its app.
+fn draw_toast(s: State, picture: ui.ImageId, w: f32, h: f32, mut v: ui.View<Msg>) {
     let n = s.toasts.note
     let icon = toast_icon(s.prefs)
     let pad = scaled(s.prefs, 10)
     let drop = scaled(s.prefs, 24)
     let font = bar_font(s.prefs)
     let letter = text_pt(s.prefs) * LETTER
-    let named = s.toasts.icon.is_none()
+    let named = picture.is_none()
     let c = toast_caption(n, named)
     let room = w - pad * 2.0 - drop - if named { 0.0 } else { icon + pad }
     let (main, more) = fit_caption(c, (std.num.max(0.0, room) / letter).to_u64())
     v.row("note", ui.Box { h: .Fixed(h), align: .Center, pad: ui.Insets { left: pad, top: 0.0, right: 2.0, bottom: 0.0 } }) { mut v =>
-        if !named { v.image("icon", ui.Size { w: icon, h: icon }, s.toasts.icon); v.spacer("after", .Fixed(pad), .Fixed(1.0)) }
+        if !named { v.image("icon", ui.Size { w: icon, h: icon }, picture); v.spacer("after", .Fixed(pad), .Fixed(1.0)) }
         draw_fading("main", c.main, main, 0xffffff, font, mut v)
         if more > 0 {
             v.spacer("between", .Fixed(letter * CAPTION_GAP.to_f32()), .Fixed(1.0))

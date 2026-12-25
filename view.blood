@@ -73,64 +73,70 @@ fn menu_height(items: Vec<Item>) -> f32 {
     h
 }
 
-/// The popup's left edge, width and height, in points.
+/// The popup's left edge, width and height, in points of the screen it's on.
 fn popup_frame(s: State) -> (f32, f32, f32) {
+    let c = s.screens[s.at]
     let (center, w, h): (f32, f32, f32) = match s.popup {
         .None => (0.0, 10.0, 10.0)
-        .Tip(i) => (cell_center(s, i), s.apps[i].name.len().to_f32() * 7.0 + 28.0, 30.0)
+        .Tip(i) => (cell_center(s.prefs, c, i), s.apps[i].name.len().to_f32() * 7.0 + 28.0, 30.0)
         .Preview(i) => {
             let n = s.apps[i].tasks.len().to_f32()
-            (cell_center(s, i), n * (CARD_W + POPUP_PAD) + POPUP_PAD, CARD_H + POPUP_PAD * 2.0)
+            (cell_center(s.prefs, c, i), n * (CARD_W + POPUP_PAD) + POPUP_PAD, CARD_H + POPUP_PAD * 2.0)
         }
-        .Menu(i) => (cell_center(s, i), MENU_W, menu_height(menu_items(s)))
-        .BarMenu(x) | .WidgetMenu(_, x) => (s.left + x.to_f32(), MENU_W, menu_height(menu_items(s)))
-        .Prefs(x) => (s.left + x.to_f32(), PREFS_W, prefs_height())
-        .TrayList(x) => (s.left + x.to_f32(), TRAY_W, POPUP_PAD * 2.0 + ROW_H * s.tray.len().to_f32())
-        .Note => { let (x, w) = prompt_spot(s); (s.left + x + w / 2.0, PROMPT_W.to_f32(), card_height(s.toasts.note)) }
+        .Menu(i) => (cell_center(s.prefs, c, i), MENU_W, menu_height(menu_items(s)))
+        .BarMenu(x) | .WidgetMenu(_, x) => (c.left + x.to_f32(), MENU_W, menu_height(menu_items(s)))
+        .Prefs(x) => (c.left + x.to_f32(), PREFS_W, prefs_height())
+        .TrayList(x) => (c.left + x.to_f32(), TRAY_W, POPUP_PAD * 2.0 + ROW_H * s.tray.len().to_f32())
+        .Note => { let (x, w) = prompt_spot(s, c); (c.left + x + w / 2.0, PROMPT_W.to_f32(), card_height(s.toasts.note)) }
     }
-    let max_w = std.num.min(w, s.width - 8.0)
-    let x = std.num.clamp(center - max_w / 2.0, s.left + 4.0, s.left + s.width - max_w - 4.0)
+    let max_w = std.num.min(w, c.width - 8.0)
+    let x = std.num.clamp(center - max_w / 2.0, c.left + 4.0, c.left + c.width - max_w - 4.0)
     (x, max_w, h)
 }
 
 /// The popup's top edge. Preferences stay clear of the tallest bar, so their buttons don't move
 /// away from the pointer while the height changes.
-fn popup_top(s: State) -> f32 { s.top + if s.popup is .Prefs(_) { MAX_HEIGHT.to_f32() * (1.0 + EDGE_SHARE) } else { whole_h(s) } + 4.0 }
+fn popup_top(s: State) -> f32 {
+    let c = s.screens[s.at]
+    c.top + if s.popup is .Prefs(_) { MAX_HEIGHT.to_f32() * (1.0 + EDGE_SHARE) } else { whole_h(s.prefs, c) } + 4.0
+}
 
 /// The panel's left and top edge, width and height. The prompt opens over its box, the others below the
 /// bar at the right.
 fn panel_frame(s: State) -> (f32, f32, f32, f32) {
-    if s.panel is .Quick { return (s.left + s.width - QUICK_W - 4.0, s.top + whole_h(s) + 4.0, QUICK_W, quick_height(s)) }
-    if s.panel is .Day { return (s.left + s.width - DAY_W - 4.0, s.top + whole_h(s) + 4.0, DAY_W, day_height(s.day)) }
+    let c = s.screens[s.at]
+    let below = c.top + whole_h(s.prefs, c) + 4.0
+    if s.panel is .Quick { return (c.left + c.width - QUICK_W - 4.0, below, QUICK_W, quick_height(s)) }
+    if s.panel is .Day { return (c.left + c.width - DAY_W - 4.0, below, DAY_W, day_height(s.day)) }
     let (x, w, h) = prompt_frame(s)
-    (x, s.top + prompt_inset(s), w, h)
+    (x, c.top + prompt_inset(s.prefs, c), w, h)
 }
 
 /// How thick the marks under a running app are.
 const MARK_H: f32 = 2.0
 
 /// The lit rim that ends the bar, a whole number of pixels.
-fn edge_h(s: State) -> f32 { std.f32.max(3.0, std.f32.round(bar_h(s.prefs) * EDGE_SHARE * s.scale)) / s.scale }
+fn edge_h(p: Prefs, c: Screen) -> f32 { std.f32.max(3.0, std.f32.round(bar_h(p) * EDGE_SHARE * c.scale)) / c.scale }
 
 /// The bar with its rim, a whole number of pixels.
-fn whole_h(s: State) -> f32 { std.f32.round(bar_h(s.prefs) * s.scale) / s.scale + edge_h(s) }
+fn whole_h(p: Prefs, c: Screen) -> f32 { std.f32.round(bar_h(p) * c.scale) / c.scale + edge_h(p, c) }
 
-/// The height of a window for content this high. Windows are whole points high, and stretch what they show
-/// if that isn't whole pixels too. Four points are both at every scale.
-fn window_h(content: f32) -> f32 { std.f32.ceil(content / 4.0) * 4.0 }
+/// How wide or high a window is for content of this size. Windows are whole points in size, and stretch what
+/// they show if that isn't whole pixels too. Four points are both at every scale.
+fn whole_pt(content: f32) -> f32 { std.f32.ceil(content / 4.0) * 4.0 }
 
 /// The empty part of the bar's window, which is above the screen.
-fn spare_h(s: State) -> f32 { window_h(whole_h(s)) - whole_h(s) }
+fn spare_h(p: Prefs, c: Screen) -> f32 { whole_pt(whole_h(p, c)) - whole_h(p, c) }
 
 /// The space above an app's icon, between it and its marks, and below those, on whole pixels.
-fn app_gaps(s: State) -> (f32, f32, f32) {
-    let rest = std.f32.round((bar_h(s.prefs) - icon_w(s.prefs) - MARK_H) * s.scale)
+fn app_gaps(p: Prefs, c: Screen) -> (f32, f32, f32) {
+    let rest = std.f32.round((bar_h(p) - icon_w(p) - MARK_H) * c.scale)
     let between = std.f32.round(rest / 4.0)
     let below = std.f32.round((rest - between) / 2.0)
-    ((rest - between - below) / s.scale, between / s.scale, below / s.scale)
+    ((rest - between - below) / c.scale, between / c.scale, below / c.scale)
 }
 
-fn cell_center(s: State, i: u64) -> f32 { s.left + apps_x(s.prefs) + cell_w(s.prefs) * (i.to_f32() + 0.5) }
+fn cell_center(p: Prefs, c: Screen, i: u64) -> f32 { c.left + apps_x(p) + cell_w(p) * (i.to_f32() + 0.5) }
 
 /// Lights up what's under the pointer without hiding the glass. Colors mix as light does, so on something
 /// this dark very little is enough.
@@ -173,15 +179,16 @@ fn draw_progress(p: Button, cell: f32, pulse: u64, mut v: ui.View<Msg>) {
     }
 }
 
-fn draw_app(s: State, i: u64, mut v: ui.View<Msg>) {
+fn draw_app(s: State, n: u64, i: u64, mut v: ui.View<Msg>) {
     let a = s.apps[i]
+    let look = look_of(a, n)
     let on = s.active_app is .Some(k) && k == i
     let target = s.drag is .Some(d) && d.1 != 0 && drop_index(d.0, d.1, s.apps.len()) == i
     let running = !a.tasks.is_empty()
     let size = icon_w(s.prefs)
     let width = cell_w(s.prefs)
     let badge = badge_w(s.prefs)
-    let (top, between, _) = app_gaps(s)
+    let (top, between, _) = app_gaps(s.prefs, s.screens[n])
     let bg: Option<ui.Color> = if target { .Some(ui.Color.from_rgb(0x3a3a40, 1.0)) } else if a.flash { .Some(ui.Color.from_rgb(0x4a0f1a, 1.0)) } else { .None }
     let cell = v.style(ui.Style { bg, hover_bg: .Some(touched()), corners: .Sharp })
     let icon = v.style(ui.Style {
@@ -193,10 +200,10 @@ fn draw_app(s: State, i: u64, mut v: ui.View<Msg>) {
         draw_progress(a.progress, width, s.pulse, mut v)
         v.col("app", ui.Box { h: .Fill, align: .Center }) { mut v =>
             v.spacer("top", .Fixed(1.0), .Fixed(top))
-            if a.icon.is_none() {
+            if look.icon.is_none() {
                 v.text_box("letter", clip(a.name, 1), .Fixed(size), .Fixed(size), v.style(ui.Style { color: .Some(paper()), font: ui.Font.aligned(14.0, ui.FACE_MONO, .Center) }))
             } else {
-                v.image_styled("icon", ui.Size { w: size, h: size }, a.icon, icon)
+                v.image_styled("icon", ui.Size { w: size, h: size }, look.icon, icon)
             }
             v.spacer("gap", .Fixed(1.0), .Fixed(between))
             v.row("marks", ui.Box { w: .Hug, h: .Fixed(MARK_H), gap: 2.0 }) { mut v =>
@@ -206,9 +213,9 @@ fn draw_app(s: State, i: u64, mut v: ui.View<Msg>) {
                 }
             }
         }
-        if !a.badge.is_none() {
+        if !look.badge.is_none() {
             v.row("badge", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left: 0.0, top: std.f32.max(0.0, top - badge / 4.0), right: std.f32.max(0.0, (width - size - badge) / 2.0), bottom: 0.0 } }) { mut v =>
-                v.image("mark", ui.Size { w: badge, h: badge }, a.badge)
+                v.image("mark", ui.Size { w: badge, h: badge }, look.badge)
             }
         }
     }
@@ -228,7 +235,7 @@ fn draw_app(s: State, i: u64, mut v: ui.View<Msg>) {
     }
     v.on_input { move e =>
         match e.kind {
-            .Move => if s.hover is .Some(h) && h == i { .Pass } else { .Send(.Hover(i)) }
+            .Move => if s.hover is .Some(h) && h == i && s.hover_at == n { .Pass } else { .Send(.Hover(i)) }
             .Leave => .Send(.Unhover(i))
             .Down { button, .. } => match button {
                 .Right => .Send(.OpenMenu(i))
@@ -284,14 +291,15 @@ fn draw_status(s: State, mut v: ui.View<Msg>) {
     }
 }
 
-fn draw_bar(s: State, mut v: ui.View<Msg>) {
+fn draw_bar(s: State, n: u64, mut v: ui.View<Msg>) {
+    let c = s.screens[n]
     let root = v.style(ui.Style { clip_children: true })
 
     // Watched only until the blood flows. From then on it follows the pointer itself.
-    let still = drips(s) && !s.blood.flowing
+    let still = drips(s, c) && !c.blood.flowing
     v.col("window", ui.Box { h: .Fill }) { mut v =>
-        v.spacer("spare", .Fixed(1.0), .Fixed(spare_h(s)))
-        v.stack("root", ui.Box { h: .Fixed(whole_h(s)), style: root }) { mut v => draw_strip(s, mut v) }
+        v.spacer("spare", .Fixed(1.0), .Fixed(spare_h(s.prefs, c)))
+        v.stack("root", ui.Box { w: .Fixed(c.width), h: .Fixed(whole_h(s.prefs, c)), style: root }) { mut v => draw_strip(s, n, mut v) }
         v.on_click(.Splash)
         v.on_input { move e =>
             match e.kind {
@@ -304,15 +312,16 @@ fn draw_bar(s: State, mut v: ui.View<Msg>) {
 }
 
 /// What's on the bar, from the glass at the back to the blood at the front.
-fn draw_strip(s: State, mut v: ui.View<Msg>) {
+fn draw_strip(s: State, n: u64, mut v: ui.View<Msg>) {
+    let c = s.screens[n]
     let cell = v.style(ui.Style { hover_bg: .Some(touched()), corners: .Sharp })
     let text = v.style(ui.Style { color: .Some(paper()), font: bar_font(s.prefs) })
     let marks = ui.Font.sized(mark_w(s.prefs), GLYPHS)
     let count = s.apps.len()
     let gap = scaled(s.prefs, 16)
-    let (box_x, box_w) = prompt_spot(s)
+    let (box_x, box_w) = prompt_spot(s, c)
     let room = box_x - apps_end(s) - gap
-    draw_glass(s, mut v)
+    draw_glass(s.prefs, c, mut v)
     v.col("bar", ui.Box { h: .Fill }) { mut v =>
         v.row("strip", ui.Box { h: .Fill, align: .Center }) { mut v =>
             // It reaches into the corner of the screen, which is easy to hit. A lit up button wouldn't fit the bar's shape.
@@ -321,13 +330,13 @@ fn draw_strip(s: State, mut v: ui.View<Msg>) {
             }
             v.on_click(.Key(VK_TAB))
             v.spacer("lead", .Fixed(scaled(s.prefs, 10)), .Fixed(1.0))
-            for i in 0..count { draw_app(s, i, mut v) }
+            for i in 0..count { draw_app(s, n, i, mut v) }
             v.spacer("mid", .Fixed(gap), .Fixed(1.0))
             // As wide as the space before the box, which stays put when the title changes.
             v.row("window", ui.Box { w: .Fixed(std.num.max(0.0, box_x - apps_end(s))), h: .Fill, align: .Center }) { mut v =>
                 if s.prefs.title { draw_caption(s.caption, room, s.prefs, mut v) }
             }
-            draw_prompt_box(s, box_w, mut v)
+            draw_prompt_box(s, c, box_w, mut v)
             v.space()
             if !s.tray.is_empty() {
                 tool(mut v, "tray", "\u{E70D}", glyph_font(s.prefs), scaled(s.prefs, 22), .Still)
@@ -348,9 +357,9 @@ fn draw_strip(s: State, mut v: ui.View<Msg>) {
             }
             v.on_click(.Key(KEY_D))
         }
-        v.spacer("edge", .Fixed(1.0), .Fixed(edge_h(s)))
+        v.spacer("edge", .Fixed(1.0), .Fixed(edge_h(s.prefs, c)))
     }
-    if s.blood.flowing { draw_blood(s.blood, basin_of(s), ends(s, 1.0), mut v) }
+    if c.blood.flowing { draw_blood(c.blood, basin_of(s.prefs, c), ends(s.prefs, c, 1.0), mut v) }
 }
 
 fn draw_preview(s: State, i: u64, w: f32, mut v: ui.View<Msg>) {

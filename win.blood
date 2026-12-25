@@ -14,8 +14,6 @@ extern service Win {
     fn foreground() -> u64 = "GetForegroundWindow"
     fn set_foreground(hwnd: u64) -> i32 = "SetForegroundWindow"
     fn show_async(hwnd: u64, cmd: i32) -> i32 = "ShowWindowAsync"
-    fn metric(index: i32) -> i32 = "GetSystemMetrics"
-    fn system_dpi() -> u32 = "GetDpiForSystem"
     fn local_time(mut t: SystemTime) = "GetLocalTime"
     fn dwm_attribute(hwnd: u64, attr: u32, @ptr mut out: [u32], size: u32) -> i32 = "DwmGetWindowAttribute"
     fn set_dwm_attribute(hwnd: u64, attr: u32, @ptr value: [u32], size: u32) -> i32 = "DwmSetWindowAttribute"
@@ -32,7 +30,10 @@ extern service Native {
     fn attach(hwnd: u64, host: u64, kind: u32) -> u32 = "bar_attach"
     fn take_flags() -> u32 = "bar_take_flags"
     fn take_flash() -> u64 = "bar_take_flash"
-    fn pointer(bar: u64, popup: u64) -> u32 = "bar_pointer"
+    fn pointer(popup: u64) -> u32 = "bar_pointer"
+    fn screens(mut out: [i32]) -> u64 = "bar_screens"
+    fn place(hwnd: u64, x: i32, y: i32, w: i32, h: i32) = "bar_place"
+    fn keep_inside(hwnd: u64, left: i32, top: i32, right: i32, bottom: i32) = "bar_keep_inside"
     fn app_exe(hwnd: u64, mut out: [u8]) -> u64 = "bar_app_exe"
     fn app_id(hwnd: u64, mut out: [u8]) -> u64 = "bar_app_id"
     fn app_name(id: [u8], exe: [u8], mut out: [u8]) -> u64 = "bar_app_name"
@@ -110,7 +111,7 @@ struct Status {
     network: i32 = 0
 }
 
-@repr(C) @derive(Copy)
+@repr(C) @derive(Copy, Eq)
 struct Rect { left: i32 = 0, top: i32 = 0, right: i32 = 0, bottom: i32 = 0 }
 
 /// Where the pointer is, in pixels.
@@ -149,7 +150,6 @@ const DWMWA_SYSTEMBACKDROP_TYPE: u32 = 38
 const DWMSBT_NONE: u32 = 1
 const SW_MINIMIZE: i32 = 6
 const SW_RESTORE: i32 = 9
-const SPI_GETWORKAREA: u32 = 0x30
 const SPI_GETCLIENTAREAANIMATION: u32 = 0x1042
 const ABM_NEW: u32 = 0
 const ABM_REMOVE: u32 = 1
@@ -206,30 +206,11 @@ fn title_of(hwnd: u64) -> str needs { Win } {
     std.utf16.utf16_to_utf8_lossy(units.view_of()[0..n.to_u64()])
 }
 
-/// True for a maximized window on the primary screen.
-fn is_maximized(hwnd: u64) -> bool needs { Win } {
-    if Win.is_zoomed(hwnd) == 0 || Win.is_iconic(hwnd) != 0 { return false }
+/// Where a window is, or none if it's minimized or gone.
+fn rect_of(hwnd: u64) -> Option<Rect> needs { Win } {
     let r = Rect {}
-    if Win.window_rect(hwnd, mut r) == 0 { return false }
-    let (x, y) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2)
-    x >= 0 && y >= 0 && x < Win.metric(0) && y < Win.metric(1)
+    if hwnd == 0 || Win.is_iconic(hwnd) != 0 || Win.window_rect(hwnd, mut r) == 0 { .None } else { .Some(r) }
 }
-
-/// True when the foreground app covers the whole primary screen, such as a video or a game.
-fn is_fullscreen(hwnd: u64) -> bool needs { Win } {
-    if hwnd == 0 || !is_app_window(hwnd) { return false }
-    let r = Rect {}
-    if Win.window_rect(hwnd, mut r) == 0 { return false }
-    r.left == 0 && r.top == 0 && r.right == Win.metric(0) && r.bottom == Win.metric(1)
-}
-
-/// The primary screen minus the edges taken by the Windows taskbar and other docked bars.
-fn work_area() -> Rect needs { Win } {
-    let r = Rect { right: Win.metric(0), bottom: Win.metric(1) }
-    let _ = Win.system_rect(SPI_GETWORKAREA, 0, mut r, 0)
-    r
-}
-
 /// False when animation effects are turned off in Windows settings.
 fn animations_on() -> bool needs { Win } {
     let on = Rect { left: 1 }
@@ -255,11 +236,11 @@ fn own_window(name: str) -> u64 needs { Win } {
     Win.find_window(class, title)
 }
 
-/// Reserves the top edge, so maximized windows stop below the bar. Returns the granted top.
-fn reserve_top(hwnd: u64, height_px: i32) -> i32 needs { Win } {
+/// Reserves the top edge of a screen, so maximized windows stop below the bar. Returns the granted top.
+fn reserve_top(hwnd: u64, area: Rect, height_px: i32) -> i32 needs { Win } {
     let d = AppBarData { hwnd, edge: ABE_TOP }
     let _ = Win.app_bar(ABM_NEW, mut d)
-    d.rect = Rect { right: Win.metric(0), bottom: height_px }
+    d.rect = Rect { bottom: area.top + height_px, ..area }
     let _ = Win.app_bar(ABM_QUERYPOS, mut d)
     d.rect.bottom = d.rect.top + height_px
     let _ = Win.app_bar(ABM_SETPOS, mut d)

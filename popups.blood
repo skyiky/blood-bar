@@ -4,6 +4,7 @@ namespace bar
 fn show(mut s: State, popup: Popup, stays: bool) {
     s.panel = .None
     s.popup = popup
+    if !(popup is .None) { s.at = s.over }
     s.popup_stays = stays
     s.sliding = false
     s.popup_rev += 1
@@ -32,7 +33,7 @@ fn follow(mut s: State) {
 
 /// Opens previews on hover, and closes the popup when the pointer leaves or clicks elsewhere.
 fn watch_pointer(mut s: State) needs { Win, Native } {
-    let at = Native.pointer(s.bar_hwnd, s.popup_hwnd)
+    let at = Native.pointer(s.popup_hwnd)
     // A slider can be dragged past the edge of the panel.
     let closes = if s.sliding { PRESSED_ESC } else { PRESSED_ELSEWHERE | PRESSED_ESC }
     if at & closes != 0 { hide(mut s); s.hover_done = true }
@@ -45,19 +46,20 @@ fn watch_pointer(mut s: State) needs { Win, Native } {
     }
     if !(s.popup is .None) && !s.popup_stays {
         // Without space in the box, a notification's card is all there is of it.
-        let near = at & OVER_POPUP != 0 || s.hover is .Some(_) || (s.popup is .Note && (over_box(s) || !has_room(s)))
+        let near = at & OVER_POPUP != 0 || s.hover is .Some(_) || (s.popup is .Note && (over_box(s) || !has_room(s, s.at)))
         s.away_ticks = if near { 0 } else { s.away_ticks + 1 }
         if s.away_ticks >= AWAY_TICKS { hide(mut s) }
     }
 }
 
-/// Opens a panel, or closes it if it's open.
+/// Opens a panel on the screen with the pointer, or closes it if it's open there.
 fn open_panel(mut s: State, panel: Panel) needs { Win, Native } {
-    let was = s.panel
-    if was is .None { s.behind = Win.foreground() }
+    let was = if s.at == s.over { s.panel } else { Panel.None }
+    if s.panel is .None { s.behind = Win.foreground() }
     hide(mut s)
     s.hover_done = true
     if was == panel { go_back(s); return }
+    s.at = s.over
     s.panel = panel
     s.panel_front = false
     s.focus_in = 3
@@ -83,12 +85,12 @@ fn go_back(s: State) needs { Win } {
 
 /// Closes the panel when it loses the focus or something else is clicked, and keeps its networks fresh.
 fn watch_panel(mut s: State, step: i64) needs { Win, Native } {
-    let at = Native.pointer(s.bar_hwnd, s.panel_hwnd)
+    let at = Native.pointer(s.panel_hwnd)
     if at & OVER_BAR == 0 { s.hover = .None }
     let front = Win.foreground()
     if front == s.panel_hwnd && front != 0 { s.panel_front = true }
     if at & PRESSED_ESC != 0 { go_back(s); hide(mut s); return }
-    if at & PRESSED_ELSEWHERE != 0 || (s.panel_front && front != 0 && front != s.panel_hwnd && front != s.bar_hwnd) { hide(mut s); return }
+    if at & PRESSED_ELSEWHERE != 0 || (s.panel_front && front != 0 && front != s.panel_hwnd && !is_bar(s, front)) { hide(mut s); return }
     if !(s.panel is .Quick) { return }
     if !s.quick.joining.is_empty() {
         s.quick.ticks += 1
@@ -107,9 +109,8 @@ fn open_tray(mut s: State, x: i64) needs { Native } {
     if open || s.tray.is_empty() { return }
     name_tray(mut s)
     let w = scaled(s.prefs, 22)
-    for t in s.tray {
-        Native.tray_place(t.key, ((s.left + x.to_f32() - w / 2.0) * s.scale).to_i32(), (s.top * s.scale).to_i32(), (w * s.scale).to_i32(), (whole_h(s) * s.scale).to_i32())
-    }
+    let c = s.screens[s.over]
+    for t in s.tray { Native.tray_place(t.key, px_of(c, c.left + x.to_f32() - w / 2.0), px_of(c, c.top), px_of(c, w), px_of(c, whole_h(s.prefs, c))) }
     show(mut s, .TrayList(x), true)
 }
 

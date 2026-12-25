@@ -13,6 +13,7 @@
 #include <string.h>
 
 #define TRAY_CLASS L"Shell_TrayWnd"
+#define EXTRA_CLASS L"Shell_SecondaryTrayWnd" // Explorer's taskbars on the other screens
 #define BAND_PROP L"TaskbandHWND"
 #define MAX_ICONS 64
 #define MAX_BUTTONS 128
@@ -83,7 +84,7 @@ static UINT g_created, g_button_created;
 static ULONGLONG g_announce_at, g_told_at;
 static HWINEVENTHOOK g_watch;
 static struct { HWND hwnd; ULONGLONG at; int left; } g_asks[MAX_ASKS]; // apps to ask for their icon again
-static RECT g_bar; // where the bar is on screen
+static RECT g_bar; // where the bar is on the main screen
 static volatile LONG g_hide; // keep the Windows taskbar hidden
 static volatile bool g_aside; // the front window is letting the bar talk to Explorer
 
@@ -295,6 +296,8 @@ static void keep_front(void) {
     if (g_aside) return;
     // Behind everything as well as hidden, so it can't get in front of this window.
     if (g_hide && g_real && IsWindowVisible(g_real)) SetWindowPos(g_real, HWND_BOTTOM, 0, 0, 0, 0, keep | SWP_HIDEWINDOW | SWP_ASYNCWINDOWPOS);
+    if (g_hide) for (HWND h = NULL; (h = FindWindowExW(NULL, h, EXTRA_CLASS, NULL));)
+        if (IsWindowVisible(h)) SetWindowPos(h, HWND_BOTTOM, 0, 0, 0, 0, keep | SWP_HIDEWINDOW | SWP_ASYNCWINDOWPOS);
     if (FindWindowW(TRAY_CLASS, NULL) != g_front) SetWindowPos(g_front, HWND_TOPMOST, 0, 0, 0, 0, keep);
 }
 
@@ -406,8 +409,11 @@ static DWORD WINAPI tray_thread(void *arg) {
 // ---------------------------------------------------------------- the Windows taskbar
 
 static void show_taskbar(void) {
+    const UINT how = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
     HWND real = find_real();
-    if (real && !IsWindowVisible(real)) SetWindowPos(real, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    if (real && !IsWindowVisible(real)) SetWindowPos(real, HWND_TOPMOST, 0, 0, 0, 0, how);
+    for (HWND h = NULL; (h = FindWindowExW(NULL, h, EXTRA_CLASS, NULL));)
+        if (!IsWindowVisible(h)) SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, how);
 }
 
 // Nothing else would bring the taskbar and Windows' pop-ups back if the bar were killed, so a second copy of this program
@@ -459,7 +465,8 @@ uint64_t bar_app_bar(uint32_t msg, APPBARDATA *data) {
     g_aside = true;
     if (g_front) SetWindowPos(g_front, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     uint64_t r = SHAppBarMessage(msg, data);
-    if (msg == ABM_SETPOS) g_bar = data->rc;
+    MONITORINFO info = {.cbSize = sizeof info};
+    if (msg == ABM_SETPOS && GetMonitorInfoW(MonitorFromRect(&data->rc, MONITOR_DEFAULTTONEAREST), &info) && info.dwFlags & MONITORINFOF_PRIMARY) g_bar = data->rc;
     if (g_front)
         SetWindowPos(g_front, HWND_TOPMOST, g_bar.left, g_bar.top, g_bar.right - g_bar.left, g_bar.bottom - g_bar.top, SWP_NOACTIVATE);
     g_aside = false;

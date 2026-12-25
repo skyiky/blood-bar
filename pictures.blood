@@ -5,7 +5,7 @@ namespace bar
 fn move_eyes(mut s: State, step: i64) needs { Win } {
     if s.look_ticks > 0 { s.look_ticks -= 1 }
     if s.blink_ticks > 0 { s.blink_ticks -= 1 }
-    if !s.lively || !s.prefs.motion || s.hidden || !has_creature(s, s.active_app) { return }
+    if !s.lively || !s.prefs.motion || all_hidden(s) || !has_creature(s, s.active_app) { return }
     let at = Cursor {}
     if Win.cursor(mut at) != 0 && at != s.cursor { s.cursor = at; s.look_ticks = LOOK_TICKS }
     s.since_blink += step
@@ -14,14 +14,15 @@ fn move_eyes(mut s: State, step: i64) needs { Win } {
 
 fn has_creature(s: State, app: Option<u64>) -> bool { app is .Some(i) && s.apps[i].creature is .Some(_) }
 
-/// How an app's creature should look now: awake while in use, pointed at or wanting attention.
-fn face_of(s: State, i: u64) -> Face {
+/// How an app's creature should look now on a screen: awake while in use, pointed at or wanting attention.
+fn face_of(s: State, n: u64, i: u64) -> Face {
+    let c = s.screens[n]
     let on = s.active_app is .Some(k) && k == i
-    let pointed = s.hover is .Some(h) && h == i
+    let pointed = s.hover is .Some(h) && h == i && s.hover_at == n
     let calls = s.apps[i].flash || (s.prefs.unread && s.apps[i].badge_rev != 0)
     let grey = !s.prefs.color
     if !on && !pointed && !calls { return Face { grey } }
-    let (x, y): (i32, i32) = if s.lively && s.prefs.motion { gaze(cell_center(s, i), s.top + bar_h(s.prefs) / 2.0, s.cursor.x.to_f32() / s.scale, s.cursor.y.to_f32() / s.scale) } else { (0, 0) }
+    let (x, y): (i32, i32) = if s.lively && s.prefs.motion { gaze(cell_center(s.prefs, c, i), c.top + bar_h(s.prefs) / 2.0, s.cursor.x.to_f32() / c.scale, s.cursor.y.to_f32() / c.scale) } else { (0, 0) }
     Face { mood: if on && s.blink_ticks > 0 { .Blink } else { .Awake }, active: on, grey, x, y }
 }
 
@@ -48,16 +49,16 @@ fn refresh_launches(mut s: State, mut w: ui.Window) -> bool needs { Native, ui.W
     }
     changed
 }
-fn launch_px(s: State) -> u64 { (LAUNCH_ICON * s.scale).to_u64() }
+fn launch_px(s: State) -> u64 { (LAUNCH_ICON * s.screens[s.at].scale).to_u64() }
 
-/// The next app that still needs an icon, as greyscale pixels. Apps with a creature don't, unless
+/// The next app that still needs an icon on a screen, as greyscale pixels. Apps with a creature don't, unless
 /// there's a custom icon for them.
-fn next_icon(mut s: State, size: u64) -> Option<(u64, Vec<u8>)> needs { Native, std.sys.Fs } {
+fn next_icon(mut s: State, n: u64, size: u64) -> Option<(u64, Vec<u8>)> needs { Native, std.sys.Fs } {
     for i in 0..s.apps.len() {
-        if s.apps[i].icon_tried || s.apps[i].name.is_empty() { continue }
-        s.apps[i].icon_tried = true
+        if s.apps[i].looks[n].icon_tried || s.apps[i].name.is_empty() { continue }
+        s.apps[i].looks[n].icon_tried = true
         let path = "${s.dir}\\icons\\${s.apps[i].name}.png"
-        s.apps[i].face = .None
+        s.apps[i].looks[n].face = .None
         s.apps[i].creature = if !s.prefs.creatures || (std.sys.Fs.exists(path) ?? false) { .None } else { creature_of(s.apps[i].id, s.apps[i].exe) }
         if s.apps[i].creature is .Some(_) { continue }
         let px = std.Vec.filled<u8>(size * size * 4, 0)
@@ -65,8 +66,8 @@ fn next_icon(mut s: State, size: u64) -> Option<(u64, Vec<u8>)> needs { Native, 
         let hwnd: u64 = if s.apps[i].tasks.is_empty() { 0 } else { s.apps[i].tasks[0].hwnd }
         let ok = Native.icon(file, std.bytes.of_str(s.apps[i].id), std.bytes.of_str(s.apps[i].exe), hwnd, size.to_u32(), mut px)
         if ok == 0 {
-            s.unused.push(s.apps[i].icon)
-            s.apps[i].icon = ui.ImageId.none()
+            s.unused.push((n, s.apps[i].looks[n].icon))
+            s.apps[i].looks[n].icon = ui.ImageId.none()
             continue
         }
         grey(mut px)
@@ -80,20 +81,20 @@ fn place_thumbs(s: State) needs { Native } {
     Native.thumbs_clear()
     let .Preview(i) = s.popup else { return }
     let (_, w, _) = popup_frame(s)
-    let n = s.apps[i].tasks.len()
-    let card_w = (w - POPUP_PAD) / n.to_f32() - POPUP_PAD
-    for k in 0..n {
+    let c = s.screens[s.at]
+    let count = s.apps[i].tasks.len()
+    let card_w = (w - POPUP_PAD) / count.to_f32() - POPUP_PAD
+    for k in 0..count {
         let x = POPUP_PAD + k.to_f32() * (card_w + POPUP_PAD) + 6.0
         let y = POPUP_PAD + CARD_TITLE_H
         let _ = Native.thumb(s.popup_hwnd, s.apps[i].tasks[k].hwnd
-            (x * s.scale).to_i32(), (y * s.scale).to_i32()
-            ((card_w - 12.0) * s.scale).to_i32(), ((CARD_H - CARD_TITLE_H - 6.0) * s.scale).to_i32())
+            px_of(c, x), px_of(c, y), px_of(c, card_w - 12.0), px_of(c, CARD_H - CARD_TITLE_H - 6.0))
     }
 }
 
 /// Uploads the pictures of the tray list. Returns whether any changed.
 fn refresh_tray(mut s: State, mut w: ui.Window) -> bool needs { Native, ui.WindowHost } {
-    let size = (TRAY_ICON * s.scale).to_u64()
+    let size = (TRAY_ICON * s.screens[s.at].scale).to_u64()
     let changed = false
     for i in 0..s.tray.len() {
         if s.tray[i].drawn == s.tray[i].rev { continue }
@@ -107,33 +108,33 @@ fn refresh_tray(mut s: State, mut w: ui.Window) -> bool needs { Native, ui.Windo
     changed
 }
 
-/// Uploads changed creatures and badges, and frees pictures that are no longer drawn.
-fn refresh_pictures(mut s: State, mut w: ui.Window) -> bool needs { Native, ui.WindowHost } {
+/// Uploads a screen's changed creatures and badges, and frees its pictures that are no longer drawn.
+fn refresh_pictures(mut s: State, n: u64, mut w: ui.Window) -> bool needs { Native, ui.WindowHost } {
     let changed = false
-    let large = (icon_w(s.prefs) * s.scale).to_u64()
+    let large = (icon_w(s.prefs) * s.screens[n].scale).to_u64()
     for i in 0..s.apps.len() {
         let .Some(c) = s.apps[i].creature else { continue }
-        let want = face_of(s, i)
-        if s.apps[i].face is .Some(f) && f == want { continue }
-        s.apps[i].face = .Some(want)
-        s.apps[i].icon = w.replace_image(s.apps[i].icon, draw_creature(c, want, large), large, large)
+        let want = face_of(s, n, i)
+        if s.apps[i].looks[n].face is .Some(f) && f == want { continue }
+        s.apps[i].looks[n].face = .Some(want)
+        s.apps[i].looks[n].icon = w.replace_image(s.apps[i].looks[n].icon, draw_creature(c, want, large), large, large)
         changed = true
     }
-    let small = (badge_w(s.prefs) * s.scale).to_u64()
+    let small = (badge_w(s.prefs) * s.screens[n].scale).to_u64()
     for i in 0..s.apps.len() {
-        if s.apps[i].badge_drawn == s.apps[i].badge_rev { continue }
-        s.apps[i].badge_drawn = s.apps[i].badge_rev
+        if s.apps[i].looks[n].badge_drawn == s.apps[i].badge_rev { continue }
+        s.apps[i].looks[n].badge_drawn = s.apps[i].badge_rev
         changed = true
         let px = std.Vec.filled<u8>(small * small * 4, 0)
         if s.apps[i].badge_rev == 0 || Native.badge(s.apps[i].badge_from, small.to_u32(), mut px) == 0 {
-            w.release_image(s.apps[i].badge)
-            s.apps[i].badge = ui.ImageId.none()
+            w.release_image(s.apps[i].looks[n].badge)
+            s.apps[i].looks[n].badge = ui.ImageId.none()
             continue
         }
         grey(mut px)
-        s.apps[i].badge = w.replace_image(s.apps[i].badge, px, small, small)
+        s.apps[i].looks[n].badge = w.replace_image(s.apps[i].looks[n].badge, px, small, small)
     }
-    for id in s.unused { w.release_image(id) }
-    s.unused = []
+    for u in s.unused { if u.0 == n { w.release_image(u.1) } }
+    s.unused.retain { u => u.0 != n }
     changed
 }

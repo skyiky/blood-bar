@@ -310,31 +310,33 @@ fn draw_blood(b: Blood, basin: Basin, cut: Cut, mut v: ui.View<Msg>) {
     }
 }
 
-fn drips(s: State) -> bool { s.prefs.drip && s.lively && !s.hidden }
+fn drips(s: State, c: Screen) -> bool { s.prefs.drip && s.lively && !c.hidden }
 
-fn basin_of(s: State) -> Basin {
-    let k = bar_h(s.prefs) / FULL_SIZE.to_f32()
-    Basin { w: s.width, floor: whole_h(s) - edge_h(s), cell: std.f32.max(1.0, std.f32.round(1.4 * k * s.scale)) / s.scale, k }
+fn basin_of(p: Prefs, c: Screen) -> Basin {
+    let k = bar_h(p) / FULL_SIZE.to_f32()
+    Basin { w: c.width, floor: whole_h(p, c) - edge_h(p, c), cell: std.f32.max(1.0, std.f32.round(1.4 * k * c.scale)) / c.scale, k }
 }
 
-/// The pointer in points from the bar's top left corner, if it's over the bar.
-fn over_bar(s: State) -> Option<(f32, f32)> needs { Win } {
+/// The pointer in points from the top left corner of a screen's bar, if it's over that bar.
+fn over_bar(p: Prefs, c: Screen) -> Option<(f32, f32)> needs { Win } {
     let at = Cursor {}
     if Win.cursor(mut at) == 0 { return .None }
-    let x = at.x.to_f32() / s.scale - s.left
-    let y = at.y.to_f32() / s.scale - s.top
-    if x >= 0.0 && y >= 0.0 && x < s.width && y < whole_h(s) { .Some((x, y)) } else { .None }
+    let x = at.x.to_f32() / c.scale - c.left
+    let y = at.y.to_f32() / c.scale - c.top
+    if x >= 0.0 && y >= 0.0 && x < c.width && y < whole_h(p, c) { .Some((x, y)) } else { .None }
 }
 
-/// Moves the blood on to the time `now`. True if the bar needs drawing again.
-fn flow(mut s: State, now: u64) -> bool needs { Win } {
-    if !s.blood.flowing { return false }
-    if !drips(s) { s.blood = Blood {}; return true }
+/// Moves the blood on a screen on to the time `now`. True if its bar needs drawing again.
+fn flow(mut s: State, n: u64, now: u64) -> bool needs { Win } {
+    if !s.screens[n].blood.flowing { return false }
+    if !drips(s, s.screens[n]) { s.screens[n].blood = Blood {}; return true }
     // Drawing waits for the display, so this only skips messages that come in a burst.
-    let passed = now.saturating_sub(s.blood.last_ns)
+    let passed = now.saturating_sub(s.screens[n].blood.last_ns)
     if passed < FRAME_NS { return false }
-    s.blood.last_ns = now
+    s.screens[n].blood.last_ns = now
     let dt = std.f32.min(0.034, passed.to_f64().to_f32() / 1000000000.0)
-    bleed(mut s.blood, over_bar(s), basin_of(s), dt)
+    let at = over_bar(s.prefs, s.screens[n])
+    let basin = basin_of(s.prefs, s.screens[n])
+    bleed(mut s.screens[n].blood, at, basin, dt)
     true
 }

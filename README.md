@@ -1,6 +1,6 @@
 # Blood Bar
 
-A flat taskbar for the top of the primary screen, written in Blood, where each app is a small creature. The box in the middle opens apps and asks OpenCode. The Windows taskbar is hidden while the bar runs.
+A flat taskbar for the top of every screen, written in Blood, where each app is a small creature. The box in the middle opens apps and asks OpenCode. The Windows taskbar is hidden while the bar runs.
 
 | Do this | To |
 | --- | --- |
@@ -20,11 +20,15 @@ A flat taskbar for the top of the primary screen, written in Blood, where each a
 
 Creatures sleep until you use them. The one in use is crimson, blinks and watches the pointer. Others wake when you point at them or when they want attention, and closed apps are dimmed. With animation effects off in Windows, they still sleep and wake but don't move.
 
-A crimson mark is the active app. A dark red button wants attention. A button that fills from the left shows progress, in crimson if it failed. Badges sit on the icon's corner, even if they're turned off in Windows. The bar hides while a fullscreen app is in front.
+A crimson mark is the active app. A dark red button wants attention. A button that fills from the left shows progress, in crimson if it failed. Badges sit on the icon's corner, even if they're turned off in Windows. The bar hides while a fullscreen app covers its screen.
 
 The window title is off at first. Turned on in the preferences, it's next to the apps: what the window in use shows, such as a page or a file, and then where it belongs. The app's name is left out, as its creature already tells. A crimson dot means unsaved changes.
 
 The bar is one piece of dark glass that gets lighter towards the bottom and ends in a lit rim. A small gap with a soft shadow separates it from the windows below. Its sides lean in from the corners of the screen to the rounded lower corners. While a window is maximized they close: they straighten until the bar fills the corners, and the gap turns into a thin black line, so the desktop doesn't show through. Afterwards both go back. Blood that lands there shines through in red until it dries.
+
+## Several screens
+
+Every screen has a bar with all apps, whichever screen their windows are on. It follows the screen's own scale, and comes and goes when you plug a screen in or out. Menus and panels open on the screen you clicked, and the Windows key opens the box on the screen of the app in use. The ends of a bar close only for windows on its own screen, and a fullscreen app hides only the bar there. A new notification shows on all of them.
 
 ## The box
 
@@ -58,7 +62,7 @@ Windows doesn't let the bar press a notification's buttons or tell it what exact
 
 ## The Windows taskbar
 
-The bar hides it but keeps it running, because tray icons, badges and notifications come through it. It returns when the bar quits. A second, tiny `bar.exe` waits in the background to bring it back if the bar is killed. To keep it visible, turn off **Hide the Windows taskbar** in Preferences.
+The bar hides it but keeps it running, because tray icons, badges and notifications come through it. The same goes for its copies on other screens. It returns when the bar quits. A second, tiny `bar.exe` waits in the background to bring it back if the bar is killed. To keep it visible, turn off **Hide the Windows taskbar** in Preferences.
 
 ## Preferences
 
@@ -74,7 +78,7 @@ Badges that Store apps send through Windows notifications don't reach the bar, a
 
 ## Creatures and custom icons
 
-A creature stands for what an app does, so every browser looks the same. There are twelve: files, browser, code, terminal, notes, chat, mail, sheet, photos, music, agent and settings. Apps of the same kind share a color. To give another app a creature, add part of its ID or program name to `hints` in `creatures.blood`. Apps without one show their own icon in grey.
+A creature stands for what an app does, so every browser looks the same. There are twenty: files, browser, store, code, terminal, agent, remote, notes, sheet, slides, planner, chat, mail, photos, music, video, games, calculator, vault and settings. Apps of the same kind share a color. To give another app a creature, add part of its ID or program name to `hints` in `creatures.blood`. Apps without one show their own icon in grey.
 
 To use your own icon for any app, put a PNG named after the app, such as `Google Chrome.png`, in `%LOCALAPPDATA%\BloodBar\icons`, then choose **Reload icons**. It's converted to grey too. Pins are in `%LOCALAPPDATA%\BloodBar\pins.txt`, copied from the Windows taskbar on the first run.
 
@@ -106,6 +110,7 @@ shot request
 | File | Contents |
 | --- | --- |
 | `main.blood` | State, messages and the app loop |
+| `screens.blood` | The screens and the bar on each: noticing changes, and putting windows in their place |
 | `open.blood` | Finding open windows, and switching, starting and closing apps |
 | `popups.blood` | Opening and closing previews, menus and panels |
 | `pictures.blood` | Icons, creatures, badges and live previews |

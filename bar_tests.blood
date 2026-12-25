@@ -60,7 +60,7 @@ test "menus match what the app can do" {
 }
 
 test "each widget has its own menu, opened under it" {
-    let s = State { status: Status { volume: 40 }, width: 1000.0 }
+    let s = State { status: Status { volume: 40 }, screens: [Screen { width: 1000.0 }] }
     show(mut s, .WidgetMenu(.Volume, 500), true)
     let items = menu_items(s)
     assert items.len() == 3 && items[0].label == "Mute" && items[0].msg == .Mute
@@ -103,7 +103,8 @@ test "closing an app hands back its pictures" {
     let _ = sync(mut apps, [found(1, "chrome"), found(2, "teams")])
     let order = order_of(apps)
     assert sync(mut apps, [found(1, "chrome"), found(2, "teams")]).is_empty() && order == order_of(apps)
-    assert sync(mut apps, []).len() == 2 && order != order_of(apps)
+    let _ = sync(mut apps, [])
+    assert order != order_of(apps)
 }
 
 test "tray icons keep their picture until it changes" {
@@ -136,6 +137,24 @@ test "apps get the creature for what they do" {
     assert creature_of("Microsoft.VisualStudioCode", "C:\\Code.exe") == .Some(.Code)
     assert creature_of("Microsoft.OutlookForWindows_8wekyb3d8bbwe!Microsoft.OutlookforWindows", "") == .Some(.Mail)
     assert creature_of("MSTeams_8wekyb3d8bbwe!MSTeams", "") == .Some(.Chat)
+    assert creature_of("VideoLAN.VLC", "C:\\VLC\\vlc.exe") == .Some(.Video)
+    assert creature_of("Valve.Steam.Client", "C:\\Steam\\steamwebhelper.exe") == .Some(.Games)
+    assert creature_of("Microsoft.Office.POWERPNT.EXE.15", "C:\\Office\\POWERPNT.EXE") == .Some(.Slides)
+    assert creature_of("Microsoft.Todos_8wekyb3d8bbwe!App", "") == .Some(.Planner)
+    assert creature_of("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App", "") == .Some(.Calculator)
+    assert creature_of("Microsoft.Windows.RemoteDesktop", "C:\\Windows\\System32\\mstsc.exe") == .Some(.Remote)
+    assert creature_of("Microsoft.SecHealthUI_8wekyb3d8bbwe!SecHealthUI", "") == .Some(.Vault)
+    assert creature_of("Microsoft.WindowsStore_8wekyb3d8bbwe!App", "") == .Some(.Store)
+}
+
+test "apps with names alike still get their own creature" {
+    assert creature_of("Microsoft.OneDrive.Photos_8wekyb3d8bbwe!OneDrive.App", "") == .Some(.Photos)
+    assert creature_of("Microsoft.SkyDrive.Desktop", "C:\\OneDrive\\OneDrive.exe") == .Some(.Files)
+    assert creature_of("notion.calendar", "C:\\Notion Calendar.exe") == .Some(.Planner)
+    assert creature_of("notion.id", "C:\\Notion.exe") == .Some(.Notes)
+    assert creature_of("Microsoft.MicrosoftOfficeHub_8wekyb3d8bbwe!Microsoft.MicrosoftOfficeHub", "") == .Some(.Agent)
+    // This ID has "webex" in it, but it isn't Webex.
+    assert creature_of("MicrosoftWindows.Client.CBS_cw5n1h2txyewy!WebExperienceHost", "") is .None
 }
 
 test "folder names and installed sites don't decide the creature" {
@@ -161,8 +180,9 @@ test "shapes fill exactly, and holes cut through" {
 }
 
 test "every creature is drawn, and waking changes its face but not its size" {
-    let all: Vec<Creature> = [.Files, .Browser, .Code, .Terminal, .Notes, .Chat, .Mail, .Sheet, .Photos, .Music, .Agent, .Settings]
-    for c in all {
+    assert creatures().len() == 20
+    for c in creatures() {
+        assert !hints(c).is_empty()
         let asleep = draw_creature(c, Face {}, 27)
         let awake = draw_creature(c, Face { mood: .Awake }, 27)
         assert solid(asleep) > 150 && solid(awake) > 150
@@ -175,12 +195,12 @@ test "every creature is drawn, and waking changes its face but not its size" {
 test "only the app in use, pointed at or wanting attention is awake" {
     let s = State { apps: [pin("a"), pin("b"), pin("c"), pin("d")], active_app: .Some(0), hover: .Some(1), lively: false }
     s.apps[2].flash = true
-    assert face_of(s, 0) == Face { mood: .Awake, active: true }
-    assert face_of(s, 1) == Face { mood: .Awake }
-    assert face_of(s, 2) == Face { mood: .Awake }
-    assert face_of(s, 3) == Face {}
+    assert face_of(s, 0, 0) == Face { mood: .Awake, active: true }
+    assert face_of(s, 0, 1) == Face { mood: .Awake }
+    assert face_of(s, 0, 2) == Face { mood: .Awake }
+    assert face_of(s, 0, 3) == Face {}
     s.blink_ticks = 1
-    assert face_of(s, 0).mood == .Blink && face_of(s, 1).mood == .Awake
+    assert face_of(s, 0, 0).mood == .Blink && face_of(s, 0, 1).mood == .Awake
 }
 
 test "eyes follow the pointer" {
@@ -229,9 +249,9 @@ test "sliders reach both ends and every value is where it was left" {
 test "unread badges only keep a creature awake if you ask for it" {
     let s = State { apps: [pin("a")], lively: false }
     s.apps[0].badge_rev = 3
-    assert face_of(s, 0).mood == .Asleep
+    assert face_of(s, 0, 0).mood == .Asleep
     s.prefs = Prefs { unread: true, color: false }
-    assert face_of(s, 0) == Face { mood: .Awake, grey: true }
+    assert face_of(s, 0, 0) == Face { mood: .Awake, grey: true }
 }
 
 fn sample_prompt() -> Prompt {
@@ -413,8 +433,8 @@ test "an app's marks stay clear of its icon and of the line that ends the bar" {
     for scale in [1.0f32, 1.25f32, 1.5f32, 2.0f32] {
         let h: i64 = MIN_HEIGHT
         while h <= MAX_HEIGHT {
-            let s = State { scale, prefs: Prefs { height: h } }
-            let (top, between, below) = app_gaps(s)
+            let s = State { prefs: Prefs { height: h } }
+            let (top, between, below) = app_gaps(s.prefs, Screen { scale })
             assert top * scale >= 2.0 && between * scale >= 2.0 && below * scale >= 2.0 && below >= between
             assert std.f32.abs(top + icon_w(s.prefs) + between + MARK_H + below - bar_h(s.prefs)) * scale <= 0.51
             h += 2
@@ -426,30 +446,31 @@ test "the box has even space above and below, and its panel opens right over it"
     for scale in [1.0f32, 1.25f32, 1.5f32, 2.0f32] {
         let h: i64 = MIN_HEIGHT
         while h <= MAX_HEIGHT {
-            let s = State { width: 1920.0, scale, prefs: Prefs { height: h }, panel: .Prompt }
-            let inset = prompt_inset(s)
-            assert inset >= 2.0 && prompt_h(s) >= text_pt(s.prefs) + 4.0
+            let s = State { screens: [Screen { width: 1920.0, scale }], prefs: Prefs { height: h }, panel: .Prompt }
+            let inset = prompt_inset(s.prefs, s.screens[0])
+            let box_h = prompt_h(s.prefs, s.screens[0])
+            assert inset >= 2.0 && box_h >= text_pt(s.prefs) + 4.0
             let (_, y, _, tall) = panel_frame(s)
-            assert y == inset && tall == prompt_h(s) + prompt_body(s)
+            assert y == inset && tall == box_h + prompt_body(s)
             h += 2
         }
     }
 }
 
 test "the prompt stays in the middle until the apps need the space" {
-    let s = State { width: 1920.0 }
-    let (x, w) = prompt_spot(s)
+    let s = State { screens: [Screen { width: 1920.0 }] }
+    let (x, w) = prompt_spot(s, s.screens[0])
     assert w == 520.0 && x == 700.0
     let (px, pw, _) = prompt_frame(s)
     assert px == x && pw == w
     for i in 0..60u64 {
         s.apps.push(pin("$i"))
-        let (left, wide) = prompt_spot(s)
+        let (left, wide) = prompt_spot(s, s.screens[0])
         assert left >= apps_end(s) || wide == cell_w(s.prefs)
         let (fx, fw, _) = prompt_frame(s)
         assert fw >= 520.0 && fx + fw <= 1920.0
     }
-    assert prompt_spot(s).1 == cell_w(s.prefs)
+    assert prompt_spot(s, s.screens[0]).1 == cell_w(s.prefs)
 }
 test "each network is listed once, with the connected and saved ones first" {
     let (state, nets) = parse_networks("on\n90\tkey\t0\t0\t0\tCafe\n72\tkey\t1\t1\t0\tHome\n80\tkey\t0\t0\t0\tHome\n20\topen\t1\t0\t0\tLibrary\n60\tother\t0\t0\t0\tWork\nbroken\n")
@@ -472,7 +493,7 @@ test "joining ends when the network answers" {
 }
 
 test "quick settings grows with what it shows" {
-    let s = State { width: 1000.0, status: Status { volume: 40 } }
+    let s = State { screens: [Screen { width: 1000.0 }], status: Status { volume: 40 } }
     take_networks(mut s.quick, "on\n90\tkey\t0\t0\t0\tCafe\n")
     let before = quick_height(s)
     s.quick.open = "Cafe"
@@ -951,13 +972,13 @@ test "odd lists of notifications do no harm, and the list can't be scrolled past
 }
 
 test "closing the ends moves them straight into the corners, and opening them puts them back" {
-    let s = State { width: 1920.0, scale: 1.5 }
-    let open = ends(s, 1.0)
+    let (p, c) = (Prefs {}, Screen { width: 1920.0, scale: 1.5 })
+    let open = ends(p, c, 1.0)
     assert open.middle > 24.0
     let last = open.middle
     for i in 1..11u64 {
-        s.shut = i.to_f32() / 10.0
-        let now = ends(s, 1.0).middle
+        c.shut = i.to_f32() / 10.0
+        let now = ends(p, c, 1.0).middle
         assert now < last
         last = now
     }
@@ -974,12 +995,12 @@ test "closed, the bar is solid into the corners, with the same rim everywhere" {
 }
 
 test "only the ends change while they move" {
-    let s = State { width: 640.0, scale: 1.5 }
-    let n = ends_w(s)
-    let tall = whole_h(s) * 1.5
+    let (p, c) = (Prefs {}, Screen { width: 640.0, scale: 1.5 })
+    let n = ends_w(p, c)
+    let tall = whole_h(p, c) * 1.5
     for i in 0..11u64 {
-        s.shut = i.to_f32() / 10.0
-        let cut = ends(s, 1.5)
+        c.shut = i.to_f32() / 10.0
+        let cut = ends(p, c, 1.5)
         for y in 0..tall.to_u64() {
             let (d, down) = to_edge(cut, n.to_f32() + 0.5, tall - y.to_f32() - 0.5)
             assert d >= 0.5 && (d == tall - y.to_f32() - 0.5 || y.to_f32() < tall / 2.0) && down <= 1.0
@@ -999,7 +1020,7 @@ fn note_line(id: i64, pops_up: bool) -> str { "\n$id\t$id\t2026-12-24\t10:00\t${
 
 /// A bar that has seen the first list and shows new ones itself.
 fn toast_bar() -> State {
-    let s = State { width: 1920.0 }
+    let s = State { screens: [Screen { width: 1920.0 }] }
     let _ = take_notes(mut s.day, "allowed\t1${note_line(1, true)}")
     collect_toasts(mut s)
     s
@@ -1091,4 +1112,115 @@ test "a notification fits in one line, and its card shows the rest" {
     let (title, body) = card_lines(long)
     assert title.len() == 1 && body.len() == TOAST_LINES && body[TOAST_LINES - 1].text.ends_with("...")
     assert card_height(long) == POPUP_PAD * 2.0 + NOTE_ROW_H * 10.0
+}
+
+fn monitor(left: i32, top: i32, w: i32, h: i32, scale: f32) -> Monitor {
+    let area = Rect { left, top, right: left + w, bottom: top + h }
+    Monitor { area, work: area, scale }
+}
+
+/// A laptop at 150%, one at 100% to its left and a large screen above it.
+fn three_screens() -> State {
+    let s = State { apps: [pin("a"), pin("b")] }
+    assert fit_screens(mut s, [monitor(0, 0, 2880, 1800, 1.5), monitor(-1920, 200, 1920, 1080, 1.0), monitor(200, -1440, 2560, 1440, 1.25)]).is_empty()
+    fit_looks(mut s)
+    s
+}
+
+test "the numbers Windows gives for its screens are read in the right order" {
+    let raw: Vec<i32> = [0, 0, 2880, 1800, 0, 68, 2880, 1800, 144, 1, -1920, 0, 0, 1080, -1920, 0, 0, 1040, 96, 0]
+    let found = read_monitors(raw, 2)
+    assert found.len() == 2 && found[0].scale == 1.5 && found[1].scale == 1.0
+    assert found[0].work.top == 68 && found[1].area == Rect { left: -1920, top: 0, right: 0, bottom: 1080 } && found[1].work.bottom == 1040
+}
+
+test "every screen has a bar across its whole width, at its own scale" {
+    let s = three_screens()
+    assert s.screens.len() == 3
+    for n in 0..3u64 {
+        let c = s.screens[n]
+        assert px_of(c, c.left) == c.area.left && px_of(c, c.top) == c.area.top && px_of(c, c.width) == c.area.right - c.area.left
+        assert c.loose && whole_pt(c.width) >= c.width
+        // As tall in points on each, give or take a pixel.
+        assert std.f32.abs(whole_h(s.prefs, c) - whole_h(s.prefs, s.screens[0])) <= 1.5
+    }
+    for a in s.apps { assert a.looks.len() == 3 }
+}
+
+test "a screen that stays keeps its bar when others come and go" {
+    let s = three_screens()
+    for n in 0..3u64 { s.screens[n].hwnd = 10 + n; s.screens[n].loose = false; s.apps[0].looks[n].icon_tried = true }
+    s.at = 2
+    s.over = 2
+    show(mut s, .BarMenu(50), true)
+    let gone = fit_screens(mut s, [monitor(0, 0, 2880, 1800, 1.5), monitor(-1920, 200, 1920, 1080, 1.0)])
+    fit_looks(mut s)
+    assert gone == [12] && s.screens.len() == 2 && s.apps[0].looks.len() == 2
+    assert s.at == 0 && s.over == 0 && s.popup is .None
+    assert !s.screens[0].loose && !s.screens[1].loose && s.apps[0].looks[1].icon_tried
+    // Another scale makes its pictures and its space on screen out of date, but not the others'.
+    let _ = fit_screens(mut s, [monitor(0, 0, 2880, 1800, 1.5), monitor(-1920, 200, 1920, 1080, 1.25)])
+    assert !s.screens[0].loose && s.screens[1].loose && s.screens[1].hwnd == 11
+    assert s.apps[0].looks[0].icon_tried && !s.apps[0].looks[1].icon_tried
+    // The same screens again change nothing.
+    s.screens[1].loose = false
+    s.over = 1
+    assert fit_screens(mut s, [monitor(0, 0, 2880, 1800, 1.5), monitor(-1920, 200, 1920, 1080, 1.25)]).is_empty() && !s.screens[1].loose && s.over == 1
+}
+
+test "menus and panels open on the screen in use, and stay inside it" {
+    let s = three_screens()
+    for n in 0..3u64 {
+        s.over = n
+        let c = s.screens[n]
+        for popup in [Popup.BarMenu(0), Popup.BarMenu(5000), Popup.Prefs(300), Popup.Tip(1)] {
+            show(mut s, popup, true)
+            let (x, w, _) = popup_frame(s)
+            assert s.at == n && x >= c.left && x + w <= c.left + c.width && popup_top(s) > c.top
+        }
+        hide(mut s)
+        assert s.at == n
+        for panel in [Panel.Prompt, Panel.Quick, Panel.Day] {
+            s.panel = panel
+            let (x, y, w, _) = panel_frame(s)
+            assert x >= c.left && x + w <= c.left + c.width && y >= c.top
+        }
+        s.panel = .None
+    }
+}
+
+test "a window belongs to the screen its middle is on" {
+    let s = three_screens()
+    assert screen_of(s.screens, Rect { left: -11, top: 57, right: 2891, bottom: 1811 }) == .Some((0, false))
+    assert screen_of(s.screens, Rect { left: -1920, top: 200, right: 0, bottom: 1280 }) == .Some((1, true))
+    assert screen_of(s.screens, Rect { left: 300, top: -900, right: 900, bottom: 100 }) == .Some((2, false))
+    assert screen_of(s.screens, Rect { left: 9000, top: 0, right: 9100, bottom: 100 }) is .None
+}
+
+test "a full screen app hides only the bar on its screen" {
+    // In use there, or left playing while another screen is in use.
+    assert covered(.Some((1, true)), [false, true]) == [false, true]
+    assert covered(.Some((0, false)), [false, true]) == [false, true]
+    assert covered(.Some((1, false)), [false, true]) == [false, false]
+    // With one screen, using something else brings the bar back.
+    assert covered(.Some((0, true)), [true]) == [true]
+    assert covered(.None, [true]) == [false]
+}
+
+test "only the button under the pointer wakes its creature, not the same one on another screen" {
+    let s = three_screens()
+    s.lively = false
+    s.hover = .Some(1)
+    s.hover_at = 2
+    assert face_of(s, 2, 1).mood == .Awake && face_of(s, 0, 1).mood == .Asleep && face_of(s, 1, 1).mood == .Asleep
+}
+
+test "pictures of closed apps are freed on every screen" {
+    let s = three_screens()
+    let _ = sync(mut s.apps, [found(1, "chrome")])
+    fit_looks(mut s)
+    let unused = sync(mut s.apps, [])
+    let each: Vec<u64> = [0, 0, 0]
+    for u in unused { each[u.0] = each[u.0] + 1 }
+    assert each == [2, 2, 2]
 }

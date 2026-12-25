@@ -11,16 +11,13 @@ struct App {
     pinned: bool = false
     /// The app asked for attention while it was in the background.
     flash: bool = false
-    icon: ui.ImageId = ui.ImageId.none()
-    icon_tried: bool = false
-    /// Drawn instead of the app's own icon. `face` is how it was last drawn.
+    /// Drawn instead of the app's own icon.
     creature: Option<Creature> = .None
-    face: Option<Face> = .None
-    /// The window whose badge is shown, and its picture number. `badge_drawn` is the number uploaded.
+    /// The window whose badge is shown, and its picture number.
     badge_from: u64 = 0
     badge_rev: i32 = 0
-    badge_drawn: i32 = 0
-    badge: ui.ImageId = ui.ImageId.none()
+    /// Its pictures, for each screen.
+    looks: Vec<Look> = []
     progress: Button = Button {}
     tasks: Vec<Task> = []
 }
@@ -32,8 +29,9 @@ struct TrayIcon { key: u64, rev: u64, drawn: u64 = 0, name: str = "", icon: ui.I
 struct Found { hwnd: u64, title: str, id: str, exe: str }
 
 /// Updates `apps` to match the open windows. Buttons and windows keep the order they first appeared
-/// in, instead of the z-order Windows reports. Returns the pictures of removed buttons, to be freed.
-fn sync(mut apps: Vec<App>, found: Vec<Found>) -> Vec<ui.ImageId> {
+/// in, instead of the z-order Windows reports. Returns the pictures of removed buttons and their screens, to
+/// be freed.
+fn sync(mut apps: Vec<App>, found: Vec<Found>) -> Vec<(u64, ui.ImageId)> {
     for i in 0..apps.len() {
         let next: Vec<Task> = []
         for old in apps[i].tasks {
@@ -57,8 +55,11 @@ fn sync(mut apps: Vec<App>, found: Vec<Found>) -> Vec<ui.ImageId> {
             })
         }
     }
-    let unused: Vec<ui.ImageId> = []
-    for a in apps { if !a.pinned && a.tasks.is_empty() { unused.push(a.icon); unused.push(a.badge) } }
+    let unused: Vec<(u64, ui.ImageId)> = []
+    for a in apps {
+        if a.pinned || !a.tasks.is_empty() { continue }
+        for n in 0..a.looks.len() { unused.push((n, a.looks[n].icon)); unused.push((n, a.looks[n].badge)) }
+    }
     apps.retain { a => a.pinned || !a.tasks.is_empty() }
     unused
 }

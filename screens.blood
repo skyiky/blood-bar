@@ -1,0 +1,196 @@
+/// The screens: where each one is, and the bar that's on it.
+namespace bar
+
+/// The numbers Windows gives for a screen, and the most screens there can be.
+const MONITOR_NUMBERS: u64 = 10
+const SCREENS_MOST: u64 = 8
+
+/// A screen and what docked bars leave of it, in pixels, and how many pixels a point is there.
+@derive(Copy, Eq) struct Monitor { area: Rect = Rect {}, work: Rect = Rect {}, scale: f32 = 1.0 }
+
+/// A screen with its bar.
+struct Screen {
+    /// All of it, in pixels.
+    area: Rect = Rect {}
+    scale: f32 = 1.0
+    /// Where the bar is, in points of this screen.
+    left: f32 = 0.0
+    width: f32 = 0.0
+    top: f32 = 0.0
+    /// The bar's window and its shadow's.
+    hwnd: u64 = 0
+    shade_hwnd: u64 = 0
+    /// The space for the bar isn't reserved yet.
+    loose: bool = true
+    /// An app covers the whole screen, such as a video or a game.
+    hidden: bool = false
+    /// A window is maximized, so the bar's ends close.
+    maxed: bool = false
+    /// How far they have closed, from 0 to 1.
+    shut: f32 = 0.0
+    blood: Blood = Blood {}
+    glass: Glass = Glass {}
+    shade: Shade = Shade {}
+    /// The picture of the app whose notification is in the box, and the notification it was made for.
+    news: ui.ImageId = ui.ImageId.none()
+    news_of: i64 = 0
+}
+
+/// An app's pictures on one screen. Pictures belong to a window, and are as sharp as its screen.
+@derive(Copy) struct Look {
+    icon: ui.ImageId = ui.ImageId.none()
+    icon_tried: bool = false
+    /// How its creature was last drawn.
+    face: Option<Face> = .None
+    /// The app's badge, and the picture number it was made from.
+    badge: ui.ImageId = ui.ImageId.none()
+    badge_drawn: i32 = 0
+}
+
+fn look_of(a: App, n: u64) -> Look { if n < a.looks.len() { a.looks[n] } else { Look {} } }
+
+fn read_monitors(raw: Vec<i32>, count: u64) -> Vec<Monitor> {
+    let out: Vec<Monitor> = []
+    for i in 0..count {
+        let k = i * MONITOR_NUMBERS
+        out.push(Monitor {
+            area: Rect { left: raw[k], top: raw[k + 1], right: raw[k + 2], bottom: raw[k + 3] }
+            work: Rect { left: raw[k + 4], top: raw[k + 5], right: raw[k + 6], bottom: raw[k + 7] }
+            scale: raw[k + 8].to_f32() / 96.0
+        })
+    }
+    out
+}
+
+/// Has a bar for each of these screens. Returns the windows of the bars that are no longer needed.
+fn fit_screens(mut s: State, found: Vec<Monitor>) -> Vec<u64> {
+    let gone: Vec<u64> = []
+    let moved = s.screens.len() != found.len()
+    for n in 0..s.screens.len() { if n >= found.len() { gone.push(s.screens[n].hwnd) } }
+    s.screens.truncate(found.len())
+    while s.screens.len() < found.len() { s.screens.push(Screen {}) }
+    for n in 0..found.len() {
+        let p = found[n]
+        if s.screens[n].area != p.area || s.screens[n].scale != p.scale {
+            moved = true
+            s.screens[n].area = p.area
+            s.screens[n].scale = p.scale
+            s.screens[n].top = p.area.top.to_f32() / p.scale
+            s.screens[n].loose = true
+            s.screens[n].blood = Blood {}
+            redraw_icons(mut s, n)
+        }
+        s.screens[n].left = p.work.left.to_f32() / p.scale
+        s.screens[n].width = (p.work.right - p.work.left).to_f32() / p.scale
+    }
+    if moved {
+        hide(mut s)
+        s.at = 0
+        s.over = 0
+        s.hover = .None
+    }
+    gone
+}
+
+/// Every app needs a place for its pictures on every screen.
+fn fit_looks(mut s: State) {
+    let count = s.screens.len()
+    for i in 0..s.apps.len() {
+        s.apps[i].looks.truncate(count)
+        while s.apps[i].looks.len() < count { s.apps[i].looks.push(Look {}) }
+    }
+}
+
+/// Has the pictures on a screen drawn again, such as in another size.
+fn redraw_icons(mut s: State, n: u64) {
+    for i in 0..s.apps.len() {
+        if n >= s.apps[i].looks.len() { continue }
+        s.apps[i].looks[n].icon_tried = false
+        s.apps[i].looks[n].face = .None
+        // No picture has this number.
+        if s.apps[i].badge_rev != 0 { s.apps[i].looks[n].badge_drawn = -1 }
+    }
+    s.screens[n].news_of = 0
+}
+
+/// Notices new, moved and removed screens, and changed scales.
+fn watch_screens(mut s: State) needs { Win, Native } {
+    let raw = std.Vec.filled<i32>(MONITOR_NUMBERS * SCREENS_MOST, 0)
+    let count = Native.screens(mut raw)
+    // There are none for a moment while they're switched.
+    if count == 0 { return }
+    for hwnd in fit_screens(mut s, read_monitors(raw, count)) { if hwnd != 0 { release_edge(hwnd) } }
+}
+
+/// The screen with this pixel.
+fn screen_at(screens: Vec<Screen>, x: i32, y: i32) -> Option<u64> {
+    for n in 0..screens.len() {
+        let a = screens[n].area
+        if x >= a.left && x < a.right && y >= a.top && y < a.bottom { return .Some(n) }
+    }
+    .None
+}
+
+/// The screen a window is on, and whether it covers all of it.
+fn screen_of(screens: Vec<Screen>, r: Rect) -> Option<(u64, bool)> {
+    let .Some(n) = screen_at(screens, (r.left + r.right) / 2, (r.top + r.bottom) / 2) else { return .None }
+    .Some((n, r == screens[n].area))
+}
+
+/// Which screens are covered by an app. `front` is where the app in use is and whether it covers that
+/// screen, and `topmost` whether the frontmost window covers its screen, for each one.
+fn covered(front: Option<(u64, bool)>, topmost: Vec<bool>) -> Vec<bool> {
+    let out: Vec<bool> = []
+    for n in 0..topmost.len() {
+        // A video keeps its screen while another one is in use. With only one, using something else means
+        // that the bar is wanted.
+        out.push(if front is .Some(f) && f.0 == n { f.1 } else { topmost[n] && topmost.len() > 1 })
+    }
+    out
+}
+
+/// No bar can be seen.
+fn all_hidden(s: State) -> bool {
+    for c in s.screens { if !c.hidden { return false } }
+    true
+}
+
+/// Where the pointer is. New popups and panels open there.
+fn point_at(mut s: State) needs { Win } {
+    let at = Cursor {}
+    if Win.cursor(mut at) != 0 && screen_at(s.screens, at.x, at.y) is .Some(n) { s.over = n }
+}
+
+/// The screen of the app in use, or the one with the pointer.
+fn screen_in_use(s: State) -> u64 needs { Win } {
+    if rect_of(Win.foreground()) is .Some(r) && screen_of(s.screens, r) is .Some(f) { f.0 } else { s.over }
+}
+
+fn is_bar(s: State, hwnd: u64) -> bool {
+    for c in s.screens { if c.hwnd == hwnd { return true } }
+    false
+}
+
+fn bar_title(n: u64) -> str { if n == 0 { "Blood Bar" } else { "Blood Bar ${n + 1}" } }
+fn shade_title(n: u64) -> str { "${bar_title(n)} Shadow" }
+
+/// Puts a window at a place in points of a screen.
+fn place_on(c: Screen, hwnd: u64, x: f32, y: f32, w: f32, h: f32) needs { Native } {
+    if hwnd == 0 { return }
+    Native.place(hwnd, px_of(c, x), px_of(c, y), px_of(c, std.f32.round(w)), px_of(c, std.f32.round(h)))
+}
+
+fn px_of(c: Screen, points: f32) -> i32 { std.f32.round(points * c.scale).to_i32() }
+
+/// Puts every window where it belongs, which Blood can't do across screens with different scales.
+fn place_windows(s: State) needs { Native } {
+    for c in s.screens {
+        let whole = whole_h(s.prefs, c)
+        place_on(c, c.hwnd, c.left, c.top - spare_h(s.prefs, c), whole_pt(c.width), whole_pt(whole))
+        place_on(c, c.shade_hwnd, c.left, c.top, whole_pt(c.width), whole_pt(whole + gap_h(s.prefs, c)))
+        if c.hwnd != 0 { Native.keep_inside(c.hwnd, c.area.left, c.area.top, c.area.right, c.area.bottom) }
+    }
+    let c = s.screens[s.at]
+    if s.popup_hwnd != 0 && !(s.popup is .None) { let (x, w, h) = popup_frame(s); place_on(c, s.popup_hwnd, x, popup_top(s), w, h) }
+    if s.panel_hwnd != 0 && !(s.panel is .None) { let (x, y, w, h) = panel_frame(s); place_on(c, s.panel_hwnd, x, y, w, h) }
+}

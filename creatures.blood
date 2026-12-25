@@ -2,7 +2,12 @@
 /// They sleep until you use them.
 namespace bar
 
-@derive(Copy, Eq) enum Creature { Files, Browser, Code, Terminal, Notes, Chat, Mail, Sheet, Photos, Music, Agent, Settings }
+@derive(Copy, Eq) enum Creature { Files, Browser, Code, Terminal, Notes, Chat, Mail, Sheet, Photos, Music, Agent, Settings, Video, Games, Slides, Planner, Calculator, Remote, Vault, Store }
+
+/// All of them, in the order an app's hints are tried.
+fn creatures() -> Vec<Creature> {
+    [.Files, .Browser, .Agent, .Planner, .Remote, .Vault, .Store, .Calculator, .Games, .Video, .Code, .Terminal, .Slides, .Sheet, .Notes, .Chat, .Mail, .Photos, .Music, .Settings]
+}
 
 @derive(Copy, Eq) enum Mood { Asleep, Awake, Blink }
 
@@ -16,18 +21,28 @@ const ACTIVE_BODY: u32 = 0xf0334d
 /// Parts of an app's ID or program path, in lower case, that give its purpose away.
 fn hints(c: Creature) -> Vec<str> {
     match c {
-        .Files => ["microsoft.windows.explorer", "\\explorer.exe"]
-        .Browser => ["\\chrome.exe", "\\msedge.exe", "\\firefox.exe", "\\brave.exe", "\\opera.exe", "\\vivaldi.exe", "\\arc.exe"]
-        .Agent => ["opencode", "claude", "chatgpt", "microsoft.copilot"]
-        .Code => ["visualstudio", "\\code.exe", "\\devenv.exe", "\\cursor.exe", "\\zed.exe", "\\rider64.exe", "\\idea64.exe", "\\pycharm64.exe", "sublime"]
-        .Terminal => ["windowsterminal", "\\powershell.exe", "\\pwsh.exe", "\\cmd.exe", "\\conhost.exe", "alacritty", "wezterm"]
-        .Notes => ["notepad", "onenote", "winword", "obsidian", "notion", "acrobat"]
-        .Chat => ["teams", "slack", "discord", "whatsapp", "telegram", "\\signal.exe", "\\zoom.exe"]
-        .Mail => ["outlook", "\\olk.exe", "thunderbird"]
-        .Sheet => ["\\excel.exe", "office.excel"]
-        .Photos => ["windows.photos", "screensketch", "snippingtool", "microsoft.paint", "\\mspaint.exe"]
-        .Music => ["spotify", "zunemusic", "itunes", "applemusic"]
-        .Settings => ["immersivecontrolpanel", "systemsettings"]
+        .Files => ["microsoft.windows.explorer", "\\explorer.exe", "!files", "skydrive", "\\onedrive.exe", "dropbox", "googledrivefs", "\\7zfm.exe", "winrar", "winscp", "filezilla", "totalcmd"]
+        .Browser => ["\\chrome.exe", "\\msedge.exe", "\\firefox.exe", "\\brave.exe", "\\opera.exe", "\\vivaldi.exe", "\\arc.exe", "duckduckgo", "librewolf", "\\zen.exe"]
+        // Copilot goes by the name of the Office app it replaced.
+        .Agent => ["opencode", "claude", "chatgpt", "copilot", "microsoftofficehub", "\\com.github.githubapp", "perplexity", "gemini", "\\lm studio", "ollama"]
+        .Code => ["visualstudio", "\\code.exe", "\\devenv.exe", "\\cursor.exe", "\\zed.exe", "\\rider64.exe", "\\idea64.exe", "\\pycharm64.exe", "sublime", "webstorm", "\\studio64.exe", "windsurf", "githubdesktop", "git-gui", "docker desktop", "postman", "\\ssms.exe", "azuredatastudio", "kusto.explorer", "windbg", "codeflow"]
+        .Terminal => ["windowsterminal", "\\powershell.exe", "\\pwsh.exe", "\\cmd.exe", "\\conhost.exe", "powershell_ise", "alacritty", "wezterm", "mintty", "\\git-bash.exe", "\\wsl.exe", "ubuntu", "\\putty.exe", "\\warp.exe", "\\tabby.exe", "ghostty"]
+        .Notes => ["notepad", "onenote", "winword", "obsidian", "notion", "acrobat", "microsoftloop", "evernote", "\\typora.exe", "sumatrapdf", "foxit", "soffice", "swriter"]
+        // Teams is often installed from its site, which has these IDs.
+        .Chat => ["teams", "slack", "discord", "whatsapp", "telegram", "\\signal.exe", "\\zoom.exe", "_crx_ompifgpmdd", "_crx_cifhb", "\\lync.exe", "office.lync", "\\webex", "ciscocollab", "messenger", "wechat", "yourphone", "phoneexperience"]
+        .Mail => ["outlook", "\\olk.exe", "thunderbird", "windowslive.mail", "proton mail"]
+        .Sheet => ["\\excel.exe", "office.excel", "msaccess", "pbidesktop", "spreadsheetcompare", "\\scalc"]
+        .Photos => ["windows.photos", "onedrive.photos", "screensketch", "snippingtool", "microsoft.paint", "\\mspaint.exe", "paintdotnet", "windowscamera", "photoshop", "lightroom", "illustrator", "figma", "\\canva.exe", "\\gimp", "inkscape", "\\krita.exe", "\\blender.exe"]
+        .Music => ["spotify", "zunemusic", "itunes", "applemusic", "youtube music", "\\tidal.exe", "\\deezer.exe", "foobar2000"]
+        .Settings => ["immersivecontrolpanel", "systemsettings", "windows.controlpanel", "\\taskmgr.exe", "\\regedit.exe", "\\mmc.exe", "lghub"]
+        .Video => ["\\vlc.exe", "appletv", "netflix", "primevideo", "disney", "\\plex", "mediaplayer32", "\\wmplayer.exe", "\\mpv.exe", "\\mpc-", "\\obs64.exe", "premiere", "clipchamp", "\\resolve.exe"]
+        .Games => ["\\steam", "epicgames", "gamingapp", "xbox", "roblox", "minecraft", "battle.net", "riotclient", "leagueclient", "galaxyclient", "ubisoftconnect", "eadesktop", "runelite", "jagex"]
+        .Slides => ["powerpnt", "\\simpress", "keynote", "prezi"]
+        .Planner => ["calendar", "microsoft.todos", "windowsalarms", "todoist", "ticktick", "trello", "\\linear.exe"]
+        .Calculator => ["calculator", "\\calc.exe"]
+        .Remote => ["remotedesktop", "\\mstsc.exe", "\\msrdc.exe", "windows365", "teamviewer", "anydesk", "rustdesk", "\\parsec", "\\vmconnect.exe", "vmware", "virtualbox", "remotehelp"]
+        .Vault => ["1password", "bitwarden", "keepass", "lastpass", "dashlane", "proton pass", "protonvpn", "nordvpn", "sechealthui", "azurevpn", "globalprotect", "yubi"]
+        .Store => ["windowsstore", "winstore", "companyportal"]
     }
 }
 
@@ -39,8 +54,7 @@ fn creature_of(id: str, exe: str) -> Option<Creature> {
     let text = std.text.ascii_lower_str("\\${ids[ids.len() - 1]} \\${files[files.len() - 1]}")
     // A site installed as an app runs in the browser's program, but isn't the browser.
     let site = text.contains("_crx_") || text.contains("_pwa_")
-    let all: Vec<Creature> = [.Files, .Browser, .Agent, .Code, .Terminal, .Notes, .Chat, .Mail, .Sheet, .Photos, .Music, .Settings]
-    for c in all {
+    for c in creatures() {
         if site && c == .Browser { continue }
         for h in hints(c) { if text.contains(h) { return .Some(c) } }
     }
@@ -50,12 +64,12 @@ fn creature_of(id: str, exe: str) -> Option<Creature> {
 /// Body and second tone. Apps of the same kind share a color.
 fn colors(c: Creature) -> (u32, u32) {
     match c {
-        .Files | .Notes | .Sheet => (0xf2ca92, 0xbd821a)
-        .Browser => (0xa2d8ff, 0x3f96d9)
-        .Code | .Terminal | .Agent => (0x8ee4d8, 0x00a89a)
+        .Files | .Notes | .Sheet | .Slides | .Planner => (0xf2ca92, 0xbd821a)
+        .Browser | .Store => (0xa2d8ff, 0x3f96d9)
+        .Code | .Terminal | .Agent | .Remote => (0x8ee4d8, 0x00a89a)
         .Chat | .Mail => (0xd4c6ff, 0x957ed6)
-        .Photos | .Music => (0xa9e1b4, 0x4ca563)
-        .Settings => (0xececee, 0x85858c)
+        .Photos | .Music | .Video | .Games => (0xa9e1b4, 0x4ca563)
+        .Settings | .Calculator | .Vault => (0xececee, 0x85858c)
     }
 }
 
@@ -111,6 +125,54 @@ fn shape(c: Creature) -> Vec<Part> {
             }
             parts
         }
+        .Video => [
+            Part { path: "M13.5 8L9 2.5M13.5 8L18 2.5", tone: .Second, line: 2.0 }
+            body("M2 11a4 4 0 0 1 4-4h15a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4H6a4 4 0 0 1-4-4z")
+            body("M6 22h3v4H6zM18 22h3v4h-3z")
+            Part { path: "M21.5 12v.1M21.5 16v.1", tone: .Second, line: 2.4 }
+        ]
+        .Games => [
+            Part { path: "M6.5 5.4h4M16.5 5.4h4", tone: .Second, line: 3.0 }
+            body("M8.5 5.5h10a6.5 6.5 0 0 1 6.4 5.4l1.1 7.6a3.4 3.4 0 0 1-6.2 2.4L17.5 18h-8L7.2 20.9a3.4 3.4 0 0 1-6.2-2.4l1.1-7.6A6.5 6.5 0 0 1 8.5 5.5z")
+        ]
+        .Slides => [
+            Part { path: "M9.5 19L7 25M17.5 19L20 25", tone: .Body, line: 2.6 }
+            body("M4 4h19v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z")
+            Part { path: "M3 4h21", tone: .Second, line: 3.0 }
+        ]
+        .Planner => [
+            body("M2 8a3 3 0 0 1 3-3h17a3 3 0 0 1 3 3v12a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3z")
+            Part { path: "M2 10.5V8a3 3 0 0 1 3-3h17a3 3 0 0 1 3 3v2.5z", tone: .Second }
+            Part { path: "M8 3.2v4M19 3.2v4", tone: .Body, line: 2.4 }
+            body("M6 22h3v4H6zM18 22h3v4h-3z")
+        ]
+        .Calculator => [
+            body("M5 5a3 3 0 0 1 3-3h11a3 3 0 0 1 3 3v15a3 3 0 0 1-3 3H8a3 3 0 0 1-3-3z")
+            body("M8 22h3v4H8zM16 22h3v4h-3z")
+            Part { path: "M9.3 14v.1M13.5 14v.1M17.7 14v.1M9.3 18.5v.1M13.5 18.5v.1M17.7 18.5v.1", tone: .Second, line: 2.6 }
+        ]
+        .Remote => [
+            Part { path: "M9 2h14a2.5 2.5 0 0 1 2.5 2.5v9A2.5 2.5 0 0 1 23 16H9z", tone: .Second }
+            Part { path: "M1.5 10.5a3 3 0 0 1 3-3h13a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3h-13a3 3 0 0 1-3-3z", tone: .Hole, line: 3.0 }
+            body("M1.5 10.5a3 3 0 0 1 3-3h13a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3h-13a3 3 0 0 1-3-3z")
+            body("M9 21h4v4H9z")
+            Part { path: "M7 25h8", tone: .Body, line: 2.0 }
+        ]
+        .Vault => [
+            Part { path: "M8 12V8.5a5.5 5.5 0 0 1 11 0V12", tone: .Second, line: 3.0 }
+            body("M3 14a3.5 3.5 0 0 1 3.5-3.5h14A3.5 3.5 0 0 1 24 14v7.5a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4z")
+            Part { path: "M13.5 19.5v2.5", tone: .Hole, line: 2.0 }
+        ]
+        .Store => {
+            let parts = [body("M3.5 11h20v12a2.5 2.5 0 0 1-2.5 2.5H6A2.5 2.5 0 0 1 3.5 23z")]
+            // The awning: four stripes that end in round flaps, with a gap to the stall below.
+            for i in 0..4u64 { parts.push(Part { path: oval(4.1 + 6.27 * i.to_f32(), 11.0, 3.1, 3.1), tone: .Hole }) }
+            for i in 0..4u64 {
+                let (top, low) = (3.0 + 5.25 * i.to_f32(), 1.0 + 6.25 * i.to_f32())
+                parts.push(Part { path: "M${top} 2h5.25L${low + 6.25} 9.6a3.1 2.6 0 0 1-6.25 0z", tone: if i % 2 == 0 { .Second } else { .Body } })
+            }
+            parts
+        }
     }
 }
 
@@ -128,6 +190,14 @@ fn eyes(c: Creature) -> Vec<Point> {
         .Music => (6.0, 20.0, 18.0, 17.5)
         .Agent => (10.7, 13.0, 16.3, 13.0)
         .Settings => (10.3, 13.0, 16.7, 13.0)
+        .Video => (8.0, 14.5, 15.0, 14.5)
+        .Games => (9.5, 11.5, 17.5, 11.5)
+        .Slides => (9.8, 12.5, 17.2, 12.5)
+        .Planner => (9.0, 15.8, 18.0, 15.8)
+        .Calculator => (10.0, 7.8, 17.0, 7.8)
+        .Remote => (7.5, 14.0, 14.5, 14.0)
+        .Vault => (9.0, 16.5, 18.0, 16.5)
+        .Store => (9.5, 18.5, 17.5, 18.5)
     }
     [Point { x: ax, y: ay }, Point { x: bx, y: by }]
 }

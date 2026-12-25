@@ -256,24 +256,25 @@ fn apps_end(s: State) -> f32 { apps_x(s.prefs) + cell_w(s.prefs) * s.apps.len().
 
 /// The box's left edge and width on the bar: in the middle, unless the apps need that space. With no
 /// space left it's a button.
-fn prompt_spot(s: State) -> (f32, f32) {
+fn prompt_spot(s: State, c: Screen) -> (f32, f32) {
     let left = apps_end(s)
-    let right = s.width - RIGHT_W * text_pt(s.prefs) / 12.0 - scaled(s.prefs, 38) - end_w(s.prefs)
+    let right = c.width - RIGHT_W * text_pt(s.prefs) / 12.0 - scaled(s.prefs, 38) - end_w(s.prefs)
     let w = std.num.min(scaled(s.prefs, PROMPT_W), right - left)
     if w < PROMPT_MIN { return (left, cell_w(s.prefs)) }
-    (std.f32.floor(std.num.clamp((s.width - w) / 2.0, left, right - w)), w)
+    (std.f32.floor(std.num.clamp((c.width - w) / 2.0, left, right - w)), w)
 }
 
 /// The space above and below the box, and its height, on whole pixels. The line at the bar's bottom
 /// edge isn't part of the space.
-fn prompt_inset(s: State) -> f32 { std.f32.floor(scaled(s.prefs, 12) / 2.0 * s.scale) / s.scale }
-fn prompt_h(s: State) -> f32 { bar_h(s.prefs) - prompt_inset(s) * 2.0 }
+fn prompt_inset(p: Prefs, c: Screen) -> f32 { std.f32.floor(scaled(p, 12) / 2.0 * c.scale) / c.scale }
+fn prompt_h(p: Prefs, c: Screen) -> f32 { bar_h(p) - prompt_inset(p, c) * 2.0 }
 
 /// The panel covers the box, so typing happens in the same place.
 fn prompt_frame(s: State) -> (f32, f32, f32) {
-    let (x, w) = prompt_spot(s)
+    let c = s.screens[s.at]
+    let (x, w) = prompt_spot(s, c)
     let wide = std.num.max(w, PROMPT_W.to_f32())
-    (s.left + std.num.max(0.0, std.num.min(x, s.width - wide)), wide, prompt_h(s) + prompt_body(s))
+    (c.left + std.num.max(0.0, std.num.min(x, c.width - wide)), wide, prompt_h(s.prefs, c) + prompt_body(s))
 }
 
 /// Letters across the answer.
@@ -319,7 +320,7 @@ fn draw_rule(key: str, h: f32, mut v: ui.View<Msg>) {
 
 /// The box while it's closed. It also says how a question is getting on, and shows new notifications,
 /// which push the rest down and out of the box.
-fn draw_prompt_box(s: State, w: f32, mut v: ui.View<Msg>) {
+fn draw_prompt_box(s: State, c: Screen, w: f32, mut v: ui.View<Msg>) {
     let a = s.ask
     let news = wants_look(a)
     let noted = s.toasts.slide > 0.0 && w >= PROMPT_MIN
@@ -334,9 +335,9 @@ fn draw_prompt_box(s: State, w: f32, mut v: ui.View<Msg>) {
     let text = v.style(ui.Style { color: .Some(if news { white() } else { quiet() }), font: bar_font(s.prefs) })
     let faint = v.style(ui.Style { color: .Some(quiet()), font: bar_font(s.prefs) })
     let pad = scaled(s.prefs, 12)
-    let h = prompt_h(s) - 2.0
-    v.col("prompt", ui.Box { w: .Fixed(w), h: .Fixed(prompt_h(s)), style: cell }) { mut v =>
-        if noted { draw_toast(s, w - 2.0, h * ease(s.toasts.slide), mut v) }
+    let h = prompt_h(s.prefs, c) - 2.0
+    v.col("prompt", ui.Box { w: .Fixed(w), h: .Fixed(prompt_h(s.prefs, c)), style: cell }) { mut v =>
+        if noted { draw_toast(s, c.news, w - 2.0, h * ease(s.toasts.slide), mut v) }
         v.row("ask", ui.Box { h: .Fixed(h), align: .Center, gap: pad, pad: ui.Insets.xy(pad - 1.0, 0.0) }) { mut v =>
             v.text("mark", ">", mark)
             if w >= PROMPT_MIN {
@@ -486,8 +487,9 @@ fn draw_prompt_panel(s: State, mut v: ui.View<Msg>) {
     let faint = v.style(ui.Style { color: .Some(quiet()), font: bar_font(s.prefs) })
     let hint = if p.talking { talk_hint(s.ask) } else { HINT }
     let pad = scaled(s.prefs, 12)
-    let tall = std.num.min(text_pt(s.prefs) + 7.0, prompt_h(s) - 2.0)
-    v.row("search", ui.Box { h: .Fixed(prompt_h(s)), align: .Center, gap: pad - CARET_W, pad: ui.Insets.xy(pad, 0.0) }) { mut v =>
+    let across = prompt_h(s.prefs, s.screens[s.at])
+    let tall = std.num.min(text_pt(s.prefs) + 7.0, across - 2.0)
+    v.row("search", ui.Box { h: .Fixed(across), align: .Center, gap: pad - CARET_W, pad: ui.Insets.xy(pad, 0.0) }) { mut v =>
         v.text("mark", ">", mark)
         v.stack("box", ui.Box { h: .Fixed(tall) }) { mut v =>
             v.row("hint", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(CARET_W, 0.0) }) { mut v => if p.query.is_empty() { v.text("text", hint, faint) } }

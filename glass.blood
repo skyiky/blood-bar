@@ -139,59 +139,59 @@ fn reddened(soaked: Vec<f32>, cell_px: f32, w: u64) -> (u64, u64) {
 }
 
 /// The space below the bar, a whole number of pixels and at least one.
-fn gap_h(s: State) -> f32 { std.f32.max(1.0, std.f32.round(GAP * basin_of(s).k * s.scale)) / s.scale }
+fn gap_h(p: Prefs, c: Screen) -> f32 { std.f32.max(1.0, std.f32.round(GAP * basin_of(p, c).k * c.scale)) / c.scale }
 
 /// Starts and stops gently.
 fn ease(t: f32) -> f32 { t * t * (3.0 - 2.0 * t) }
 
 /// The shape of the bar's ends, where a point is `scale` long. Closed, they're straight and reach into the
 /// corners, so nothing shows between the bar and a maximized window there.
-fn ends(s: State, scale: f32) -> Cut {
-    let k = basin_of(s).k * scale * (1.0 - ease(s.shut))
-    cut_of(whole_h(s) * scale, LEAN * k, CORNER * k)
+fn ends(p: Prefs, c: Screen, scale: f32) -> Cut {
+    let k = basin_of(p, c).k * scale * (1.0 - ease(c.shut))
+    cut_of(whole_h(p, c) * scale, LEAN * k, CORNER * k)
 }
 
 /// How many pixels at each end change with its shape.
-fn ends_w(s: State) -> u64 {
-    let k = basin_of(s).k * s.scale
-    std.num.min((s.width * s.scale / 2.0).to_u64(), cut_of(whole_h(s) * s.scale, LEAN * k, CORNER * k).middle.to_u64() + 2)
+fn ends_w(p: Prefs, c: Screen) -> u64 {
+    let k = basin_of(p, c).k * c.scale
+    std.num.min((c.width * c.scale / 2.0).to_u64(), cut_of(whole_h(p, c) * c.scale, LEAN * k, CORNER * k).middle.to_u64() + 2)
 }
 
 /// Draws the glass again where it changed. Returns whether there's a new picture.
-fn refresh_glass(mut s: State, mut w: ui.Window, flowed: bool) -> bool needs { ui.WindowHost } {
-    let basin = basin_of(s)
-    let wide = std.f32.round(s.width * s.scale).to_u64()
-    let tall = std.f32.round(whole_h(s) * s.scale).to_u64()
+fn refresh_glass(mut c: Screen, prefs: Prefs, mut w: ui.Window, flowed: bool) -> bool needs { ui.WindowHost } {
+    let basin = basin_of(prefs, c)
+    let wide = std.f32.round(c.width * c.scale).to_u64()
+    let tall = std.f32.round(whole_h(prefs, c) * c.scale).to_u64()
     if wide == 0 { return false }
-    let fresh = s.glass.image.is_none() || s.glass.w != wide || s.glass.h != tall
-    let turned = fresh || s.glass.shut != s.shut
+    let fresh = c.glass.image.is_none() || c.glass.w != wide || c.glass.h != tall
+    let turned = fresh || c.glass.shut != c.shut
     if !turned && !flowed { return false }
-    if turned { s.glass.cut = ends(s, s.scale); s.glass.shut = s.shut }
-    if fresh { s.glass.w = wide; s.glass.h = tall; s.glass.px = std.Vec.filled<u8>(wide * tall * 4, 0) }
-    let cell_px = basin.cell * s.scale
-    let p = basin.k * s.scale
-    let (from, to) = reddened(s.blood.soaked, cell_px, wide)
+    if turned { c.glass.cut = ends(prefs, c, c.scale); c.glass.shut = c.shut }
+    if fresh { c.glass.w = wide; c.glass.h = tall; c.glass.px = std.Vec.filled<u8>(wide * tall * 4, 0) }
+    let cell_px = basin.cell * c.scale
+    let p = basin.k * c.scale
+    let (from, to) = reddened(c.blood.soaked, cell_px, wide)
     let (first, last) = if fresh { (0u64, wide) }
-        else if s.glass.to == 0 { (from, to) }
-        else if to == 0 { (s.glass.from, s.glass.to) }
-        else { (std.num.min(from, s.glass.from), std.num.max(to, s.glass.to)) }
-    s.glass.from = from
-    s.glass.to = to
+        else if c.glass.to == 0 { (from, to) }
+        else if to == 0 { (c.glass.from, c.glass.to) }
+        else { (std.num.min(from, c.glass.from), std.num.max(to, c.glass.to)) }
+    c.glass.from = from
+    c.glass.to = to
     if turned && !fresh {
-        let n = ends_w(s)
-        polish(mut s.glass, s.blood.soaked, cell_px, p, 0, n, 0)
-        polish(mut s.glass, s.blood.soaked, cell_px, p, wide - n, wide, 0)
+        let n = ends_w(prefs, c)
+        polish(mut c.glass, c.blood.soaked, cell_px, p, 0, n, 0)
+        polish(mut c.glass, c.blood.soaked, cell_px, p, wide - n, wide, 0)
     }
     if last <= first && !turned { return false }
     // Above the light, only the ends ever change.
-    polish(mut s.glass, s.blood.soaked, cell_px, p, first, last, if fresh { 0 } else { tall.saturating_sub((REACH_UP * p).to_u64()) })
-    s.glass.image = w.replace_image(s.glass.image, s.glass.px, wide, tall)
+    polish(mut c.glass, c.blood.soaked, cell_px, p, first, last, if fresh { 0 } else { tall.saturating_sub((REACH_UP * p).to_u64()) })
+    c.glass.image = w.replace_image(c.glass.image, c.glass.px, wide, tall)
     true
 }
 
-fn draw_glass(s: State, mut v: ui.View<Msg>) {
-    if s.glass.image.is_none() { return }
-    v.col("glass", ui.Box { w: .Fixed(s.width), h: .Fill }) { mut v => v.image("bar", ui.Size { w: s.width, h: whole_h(s) }, s.glass.image) }
+fn draw_glass(p: Prefs, c: Screen, mut v: ui.View<Msg>) {
+    if c.glass.image.is_none() { return }
+    v.col("glass", ui.Box { w: .Fixed(c.width), h: .Fill }) { mut v => v.image("bar", ui.Size { w: c.width, h: whole_h(p, c) }, c.glass.image) }
 }
 
 /// The shadow's picture, drawn when the bar's size or its ends change.
@@ -209,19 +209,19 @@ fn shadow(d: f32, far: f32) -> f32 {
 fn seam(d: f32, far: f32, closed: f32) -> f32 { mix(shadow(d, far), 1.0, closed) }
 
 /// Draws the shadow again if the bar's shape changed. Returns whether there's a new picture.
-fn refresh_shade(mut s: State, mut w: ui.Window) -> bool needs { ui.WindowHost } {
-    let bar = std.f32.round(whole_h(s) * s.scale)
-    let far = std.f32.round(gap_h(s) * s.scale)
-    let wide = std.f32.round(s.width * s.scale).to_u64()
+fn refresh_shade(mut c: Screen, prefs: Prefs, mut w: ui.Window) -> bool needs { ui.WindowHost } {
+    let bar = std.f32.round(whole_h(prefs, c) * c.scale)
+    let far = std.f32.round(gap_h(prefs, c) * c.scale)
+    let wide = std.f32.round(c.width * c.scale).to_u64()
     let tall = (bar + far).to_u64()
     if wide == 0 { return false }
-    let fresh = s.shade.image.is_none() || s.shade.w != wide || s.shade.h != tall
-    if !fresh && s.shade.shut == s.shut { return false }
-    if fresh { s.shade.w = wide; s.shade.h = tall; s.shade.px = std.Vec.filled<u8>(wide * tall * 4, 0) }
-    s.shade.shut = s.shut
-    let cut = ends(s, s.scale)
-    let n = ends_w(s)
-    let closed = ease(s.shut)
+    let fresh = c.shade.image.is_none() || c.shade.w != wide || c.shade.h != tall
+    if !fresh && c.shade.shut == c.shut { return false }
+    if fresh { c.shade.w = wide; c.shade.h = tall; c.shade.px = std.Vec.filled<u8>(wide * tall * 4, 0) }
+    c.shade.shut = c.shut
+    let cut = ends(prefs, c, c.scale)
+    let n = ends_w(prefs, c)
+    let closed = ease(c.shut)
     for y in 0..tall {
         let up = bar - y.to_f32() - 0.5
         for x in 0..wide {
@@ -230,14 +230,14 @@ fn refresh_shade(mut s: State, mut w: ui.Window) -> bool needs { ui.WindowHost }
             let across = x.to_f32() + 0.5
             let (d, _) = to_edge(cut, std.f32.min(across, wide.to_f32() - across), up)
             let dark = if up > 0.0 { shadow(d, far) } else { seam(d, far, closed) }
-            s.shade.px[(y * wide + x) * 4 + 3] = (dark * 255.0).to_u32().to_u8()
+            c.shade.px[(y * wide + x) * 4 + 3] = (dark * 255.0).to_u32().to_u8()
         }
     }
-    s.shade.image = w.replace_image(s.shade.image, s.shade.px, wide, tall)
+    c.shade.image = w.replace_image(c.shade.image, c.shade.px, wide, tall)
     true
 }
-fn draw_shade(s: State, mut v: ui.View<Msg>) {
+fn draw_shade(c: Screen, mut v: ui.View<Msg>) {
     v.col("shade", ui.Box { h: .Fill }) { mut v =>
-        if !s.shade.image.is_none() { v.image("shadow", ui.Size { w: s.width, h: s.shade.h.to_f32() / s.scale }, s.shade.image) }
+        if !c.shade.image.is_none() { v.image("shadow", ui.Size { w: c.width, h: c.shade.h.to_f32() / c.scale }, c.shade.image) }
     }
 }

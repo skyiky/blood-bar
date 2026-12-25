@@ -32,6 +32,7 @@
 #define KIND_PANEL 2u
 #define WM_PROMPT (WM_APP + 0x3b1)
 #define MAX_THUMBS 16
+#define MAX_SCREENS 8
 
 // Exported by Blood's `ui` package, in the same executable.
 extern uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b);
@@ -53,10 +54,10 @@ static UINT g_shell_hook, g_taskbar_created;
 static uint32_t g_flags;
 static uint64_t g_flash[32];
 static uint32_t g_flash_n;
-static HWND g_bar_window;
+static HWND g_bars[MAX_SCREENS]; // the first one is on the main screen
 
 // From the keyboard thread: the Windows key was pressed.
-void ask_for_prompt(void) { if (g_bar_window) PostMessageW(g_bar_window, WM_PROMPT, 0, 0); }
+void ask_for_prompt(void) { if (g_bars[0]) PostMessageW(g_bars[0], WM_PROMPT, 0, 0); }
 
 static void post_pointer(HWND h, uint64_t host, uint32_t kind, uint32_t button, LPARAM l) {
     double k = 96.0 / GetDpiForWindow(h) * 16.0;
@@ -77,7 +78,10 @@ static LRESULT CALLBACK bar_proc(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR ki
         case WM_MBUTTONUP: ReleaseCapture(); post_pointer(h, host, EV_UP, BUTTON_MIDDLE, l); return 0;
         case WM_MOUSELEAVE: blood_ui_post_event(host, EV_MOVE, 0, -1600, -1600); break;
         case WM_DISPLAYCHANGE: g_flags |= FLAG_REDOCK; break;
-        case WM_NCDESTROY: RemoveWindowSubclass(h, bar_proc, kind); break;
+        case WM_NCDESTROY:
+            for (int i = 0; i < MAX_SCREENS; i++) if (g_bars[i] == h) g_bars[i] = NULL;
+            RemoveWindowSubclass(h, bar_proc, kind);
+            break;
     }
     if (m == g_taskbar_created && m) g_flags |= FLAG_REDOCK;
     if (m == g_shell_hook && m) {
@@ -87,13 +91,20 @@ static LRESULT CALLBACK bar_proc(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR ki
     return DefSubclassProc(h, m, w, l);
 }
 
-// Call first: the shell functions below need COM.
-void bar_init(void) { CoInitializeEx(NULL, COINIT_APARTMENTTHREADED); }
+// Call first: the shell functions below need COM, and screens are measured in real pixels.
+void bar_init(void) {
+    CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+}
 
 uint32_t bar_attach(uint64_t hwnd, uint64_t host, uint32_t kind) {
     HWND h = (HWND)hwnd;
     if (kind == KIND_BAR) {
-        g_bar_window = h;
+        int i = 0;
+        while (i < MAX_SCREENS - 1 && g_bars[i]) i++;
+        g_bars[i] = h;
+        // Once is enough for the news about other windows.
+        if (i) return SetWindowSubclass(h, bar_proc, kind, (DWORD_PTR)host);
         g_taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
         if (RegisterShellHookWindow(h)) g_shell_hook = RegisterWindowMessageW(L"SHELLHOOK");
     }
@@ -104,8 +115,8 @@ uint32_t bar_take_flags(void) { uint32_t f = g_flags; g_flags = 0; return f; }
 
 uint64_t bar_take_flash(void) { return g_flash_n ? g_flash[--g_flash_n] : 0; }
 
-// Bit 0: over the bar. Bit 1: over the popup. Bit 2: a button is down elsewhere. Bit 3: Esc.
-uint32_t bar_pointer(uint64_t bar, uint64_t popup) {
+// Bit 0: over a bar. Bit 1: over the popup. Bit 2: a button is down elsewhere. Bit 3: Esc.
+uint32_t bar_pointer(uint64_t popup) {
     // The low bit means pressed since the last call. After a pause that's old news, such as an Esc meant
     // for another app, and would close a menu as it opens.
     static ULONGLONG last;
@@ -115,11 +126,72 @@ uint32_t bar_pointer(uint64_t bar, uint64_t popup) {
     POINT p;
     GetCursorPos(&p);
     HWND at = GetAncestor(WindowFromPoint(p), GA_ROOT);
-    uint32_t r = at == (HWND)bar ? 1u : (popup && at == (HWND)popup) ? 2u : 0u;
+    uint32_t r = popup && at == (HWND)popup ? 2u : 0u;
+    for (int i = 0; i < MAX_SCREENS && at; i++) if (g_bars[i] == at) r = 1u;
     bool down = (GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON) | GetAsyncKeyState(VK_MBUTTON)) & pressed;
     if (down && !r) r |= 4u;
     if (GetAsyncKeyState(VK_ESCAPE) & pressed) r |= 8u;
     return r;
+}
+
+// ---------------------------------------------------------------- screens
+
+typedef struct { RECT area, work; int32_t dpi, main; } Place;
+typedef struct { Place at[MAX_SCREENS]; int n; } Places;
+
+static BOOL CALLBACK add_screen(HMONITOR m, HDC dc, LPRECT r, LPARAM to) {
+    (void)dc, (void)r;
+    typedef HRESULT(WINAPI *DpiOf)(HMONITOR, int, UINT *, UINT *);
+    static DpiOf dpi_of;
+    if (!dpi_of) dpi_of = (DpiOf)(void *)GetProcAddress(LoadLibraryW(L"shcore.dll"), "GetDpiForMonitor");
+    Places *all = (Places *)to;
+    MONITORINFO info = {.cbSize = sizeof info};
+    UINT x = 96, y = 96;
+    if (all->n == MAX_SCREENS || !GetMonitorInfoW(m, &info)) return TRUE;
+    if (dpi_of) dpi_of(m, 0, &x, &y);
+    all->at[all->n++] = (Place){info.rcMonitor, info.rcWork, (int32_t)x, info.dwFlags & MONITORINFOF_PRIMARY ? 1 : 0};
+    return TRUE;
+}
+
+// The main screen first, then from left to right.
+static int by_place(const void *a, const void *b) {
+    const Place *p = a, *q = b;
+    if (p->main != q->main) return q->main - p->main;
+    return p->area.left != q->area.left ? (p->area.left > q->area.left) - (p->area.left < q->area.left)
+                                        : (p->area.top > q->area.top) - (p->area.top < q->area.top);
+}
+
+// Writes ten numbers for each screen: its edges, those of its work area, its DPI and whether it's the main
+// one. Returns how many screens.
+uint64_t bar_screens(int32_t *out, size_t cap) {
+    Places all = {.n = 0};
+    EnumDisplayMonitors(NULL, NULL, add_screen, (LPARAM)&all);
+    qsort(all.at, (size_t)all.n, sizeof *all.at, by_place);
+    int n = min(all.n, (int)(cap * sizeof *out / sizeof *all.at));
+    memcpy(out, all.at, (size_t)n * sizeof *all.at);
+    return (uint64_t)n;
+}
+
+// Blood places a window with the scale of the screen it's on, so one that opens for a screen with another
+// scale lands in the wrong place. This puts it right, and does nothing when it is. The size changes along
+// with the scale, so it can take more than one try.
+void bar_place(uint64_t hwnd, int32_t x, int32_t y, int32_t w, int32_t h) {
+    HWND win = (HWND)hwnd;
+    RECT r;
+    for (int i = 0; i < 3 && GetWindowRect(win, &r); i++) {
+        const int slack = (int)GetDpiForWindow(win) / 96 + 1;
+        if (abs(r.left - x) < 2 && abs(r.top - y) < 2 && abs(r.right - r.left - w) <= slack && abs(r.bottom - r.top - h) <= slack) return;
+        SetWindowPos(win, NULL, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+}
+
+// Cuts a window off at these edges, so what sticks out doesn't take clicks on the next screen.
+void bar_keep_inside(uint64_t hwnd, int32_t left, int32_t top, int32_t right, int32_t bottom) {
+    RECT r, now, want, edge = {left, top, right, bottom};
+    if (!GetWindowRect((HWND)hwnd, &r) || !IntersectRect(&want, &r, &edge)) return;
+    OffsetRect(&want, -r.left, -r.top);
+    if (GetWindowRgnBox((HWND)hwnd, &now) == SIMPLEREGION && EqualRect(&now, &want)) return;
+    SetWindowRgn((HWND)hwnd, CreateRectRgnIndirect(&want), FALSE);
 }
 
 // ---------------------------------------------------------------- app identity

@@ -1,10 +1,8 @@
-/// A flat taskbar for the top of the primary screen, where each app is a small creature.
+/// A flat taskbar for the top of every screen, where each app is a small creature.
 namespace bar
 
-const TITLE: str = "Blood Bar"
 const POPUP_TITLE: str = "Blood Bar Popup"
 const PANEL_TITLE: str = "Blood Bar Panel"
-const SHADE_TITLE: str = "Blood Bar Shadow"
 const IDLE_MS: i64 = 250
 const BUSY_MS: i64 = 50
 /// How long the pointer rests on a button before its preview opens, and is away before it closes.
@@ -24,7 +22,8 @@ const KEY_A: u32 = 0x41
 const KEY_D: u32 = 0x44
 const KEY_N: u32 = 0x4E
 
-@derive(Copy, Eq) enum Pane { Bar, Shade, Popup, Panel }
+/// The windows. Bars and their shadows are numbered like the screens they're on.
+@derive(Copy, Eq) enum Pane { Bar(u64), Shade(u64), Popup, Panel }
 
 /// The panels. Unlike the popup, they take the focus.
 @derive(Copy, Eq) enum Panel { None, Prompt, Quick, Day }
@@ -75,6 +74,11 @@ const KEY_N: u32 = 0x4E
 struct Known { hwnd: u64, id: str, exe: str, age: u64 = 0 }
 
 struct State {
+    /// The main one comes first, and there's always one.
+    screens: Vec<Screen> = [Screen {}]
+    /// The screen with the pointer, and the one with the popup or panel.
+    over: u64 = 0
+    at: u64 = 0
     apps: Vec<App> = []
     tray: Vec<TrayIcon> = []
     prefs: Prefs = Prefs {}
@@ -82,8 +86,8 @@ struct State {
     saved: Prefs = Prefs {}
     /// A slider is being dragged.
     sliding: bool = false
-    /// Pictures no longer drawn, to be freed.
-    unused: Vec<ui.ImageId> = []
+    /// Pictures no longer drawn and the screen they were for, to be freed.
+    unused: Vec<(u64, ui.ImageId)> = []
     known: Vec<Known> = []
     active: u64 = 0
     active_app: Option<u64> = .None
@@ -91,11 +95,8 @@ struct State {
     clock: str = ""
     status: Status = Status {}
     volume_ticks: u64 = 0
-    scale: f32 = 1.0
-    left: f32 = 0.0
-    width: f32 = 0.0
-    top: f32 = 0.0
-    hidden: bool = false
+    /// The app in use covers its screen, such as a video or a game.
+    playing: bool = false
     /// Settings and custom icons live here.
     dir: str = ""
     login: bool = false
@@ -107,8 +108,9 @@ struct State {
     popup_stays: bool = false
     /// Changes whenever the popup's content does.
     popup_rev: u64 = 0
-    /// The app under the pointer.
+    /// The app under the pointer, and the screen it's on.
     hover: Option<u64> = .None
+    hover_at: u64 = 0
     /// Set once the pointer has used this button, so its preview doesn't open again.
     hover_done: bool = false
     hover_ticks: u64 = 0
@@ -119,14 +121,7 @@ struct State {
     /// Where the pointer was, for the creature that watches it.
     cursor: Cursor = Cursor {}
     look_ticks: u64 = 0
-    blood: Blood = Blood {}
-    glass: Glass = Glass {}
-    shade: Shade = Shade {}
-    /// A window is maximized, so the bar's ends close.
-    maxed: bool = false
-    /// How far they have closed, from 0 to 1.
-    shut: f32 = 0.0
-    /// When the ends and the notification last moved.
+    /// When the bars' ends and the notification last moved.
     glide_ns: u64 = 0
     blink_ticks: u64 = 0
     since_blink: i64 = 0
@@ -134,7 +129,6 @@ struct State {
     lively: bool = true
     since_scan: i64 = 0
     since_status: i64 = 0
-    bar_hwnd: u64 = 0
     popup_hwnd: u64 = 0
 
     panel: Panel = .None
@@ -189,31 +183,37 @@ fn toward(mut x: f32, to: f32, by: f32) -> bool {
     true
 }
 
-/// Moves the bar's ends and the notification in the box on to the time `now`. True if the bar needs drawing
+/// Moves the bars' ends and the notification in the box on to the time `now`. True if the bars need drawing
 /// again.
 fn glide(mut s: State, now: u64) -> bool {
-    let ends_to = if s.maxed { 1.0f32 } else { 0.0f32 }
     let note_to = if s.toasts.note.id == 0 || s.toasts.leaving { 0.0f32 } else { 1.0f32 }
     // Nothing to see yet.
-    if s.glass.image.is_none() { s.shut = ends_to }
+    for n in 0..s.screens.len() { if s.screens[n].glass.image.is_none() { s.screens[n].shut = ends_to(s.screens[n]) } }
     let passed = now.saturating_sub(s.glide_ns)
     if passed < FRAME_NS { return false }
     s.glide_ns = now
     // The first step after a rest is as short as the others.
     let dt = if s.lively { std.f32.min(0.034, passed.to_f64().to_f32() / 1000000000.0) } else { 1.0 }
-    let ends_moved = toward(mut s.shut, ends_to, dt / SHUT_S)
-    let note_moved = toward(mut s.toasts.slide, note_to, dt / SLIDE_S)
+    let moved = toward(mut s.toasts.slide, note_to, dt / SLIDE_S)
+    for n in 0..s.screens.len() {
+        let to = ends_to(s.screens[n])
+        if toward(mut s.screens[n].shut, to, dt / SHUT_S) { moved = true }
+    }
     if s.toasts.leaving && s.toasts.slide == 0.0 { s.toasts.note = Note { id: 0 }; s.toasts.leaving = false }
-    ends_moved || note_moved
+    moved
 }
+
+/// Where a bar's ends belong.
+fn ends_to(c: Screen) -> f32 { if c.maxed { 1.0f32 } else { 0.0f32 } }
 
 fn update(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Win, Native, std.sys.Fs, std.sys.Env } {
     match msg {
         .Tick => tick(mut s)
         // Windows also reports moves when only the picture under the pointer changed.
-        .Stir => if over_bar(s) != s.blood.from { s.blood.flowing = true }
+        .Stir => { let n = s.over; if over_bar(s.prefs, s.screens[n]) != s.screens[n].blood.from { s.screens[n].blood.flowing = true } }
         .Hover(i) => {
             s.hover = .Some(i)
+            s.hover_at = s.over
             s.hover_ticks = 0
             s.hover_done = false
         }
@@ -257,7 +257,8 @@ fn update(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Win, Native, s
         .Splash => {
             go_back(s)
             hide(mut s)
-            if drips(s) && over_bar(s) is .Some(at) { splash(mut s.blood, at, basin_of(s).k) }
+            let c = s.screens[s.over]
+            if drips(s, c) && over_bar(s.prefs, c) is .Some(at) { let k = basin_of(s.prefs, c).k; splash(mut s.screens[s.over].blood, at, k) }
         }
         .Still => {}
         .OpenPanel(p) => open_panel(mut s, p)
@@ -333,36 +334,43 @@ fn update(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Win, Native, s
                 .Icons => "${s.dir}\\icons"
             }))
         }
-        .Reload => { hide(mut s); for i in 0..s.apps.len() { s.apps[i].icon_tried = false } }
+        .Reload => { hide(mut s); for n in 0..s.screens.len() { redraw_icons(mut s, n) } }
         .Quit => cmds.quit()
     }
 }
 
-fn dock(mut s: State) needs { Win } {
-    clear_window(s.bar_hwnd)
-    clear_window(own_window(SHADE_TITLE))
-    s.top = reserve_top(s.bar_hwnd, std.f32.round((whole_h(s) + gap_h(s)) * s.scale).to_i32()).to_f32() / s.scale
+/// Reserves the space for the bar on a screen, so maximized windows stop below it.
+fn dock(mut s: State, n: u64) needs { Win } {
+    let tall = px_of(s.screens[n], whole_h(s.prefs, s.screens[n]) + gap_h(s.prefs, s.screens[n]))
+    let top = reserve_top(s.screens[n].hwnd, s.screens[n].area, tall)
+    s.screens[n].top = top.to_f32() / s.screens[n].scale
+    s.screens[n].loose = false
 }
 
 /// Which windows are open, and where.
 fn lay_windows(s: State, mut sh: ui.app.Shell<Pane, Msg>) {
-    // Clicks go through it to the windows below.
-    sh.window_with(.Shade, SHADE_TITLE, ui.app.WindowSpec { kind: .FloatingPanel {
-        size: ui.app.Size { w: s.width, h: window_h(whole_h(s) + gap_h(s)) }
-        origin: .Some(ui.app.Point { x: s.left, y: s.top })
-        focus: .NoKey, ignores_mouse: true, close: .Close, visible: !s.hidden
-    } })
-    sh.window_with(.Bar, TITLE, ui.app.WindowSpec { kind: .FloatingPanel {
-        size: ui.app.Size { w: s.width, h: window_h(whole_h(s)) }
-        origin: .Some(ui.app.Point { x: s.left, y: s.top - spare_h(s) })
-        focus: .NoKey, close: .Close, visible: !s.hidden
-    } })
+    for n in 0..s.screens.len() {
+        let c = s.screens[n]
+        let whole = whole_h(s.prefs, c)
+        // Clicks go through it to the windows below.
+        sh.window_with(.Shade(n), shade_title(n), ui.app.WindowSpec { kind: .FloatingPanel {
+            size: ui.app.Size { w: whole_pt(c.width), h: whole_pt(whole + gap_h(s.prefs, c)) }
+            origin: .Some(ui.app.Point { x: c.left, y: c.top })
+            focus: .NoKey, ignores_mouse: true, close: .Close, visible: !c.hidden
+        } })
+        sh.window_with(.Bar(n), bar_title(n), ui.app.WindowSpec { kind: .FloatingPanel {
+            size: ui.app.Size { w: whole_pt(c.width), h: whole_pt(whole) }
+            origin: .Some(ui.app.Point { x: c.left, y: c.top - spare_h(s.prefs, c) })
+            focus: .NoKey, close: .Close, visible: !c.hidden
+        } })
+    }
     if !(s.popup is .None) {
         let (x, w, h) = popup_frame(s)
         sh.window_with(.Popup, POPUP_TITLE, ui.app.WindowSpec { kind: .FloatingPanel {
             size: ui.app.Size { w, h }
             origin: .Some(ui.app.Point { x, y: popup_top(s) })
-            focus: .NoKey, close: .Close
+            // It opens with the main screen's scale. With another one it isn't in its place until later.
+            focus: .NoKey, close: .Close, visible: s.popup_hwnd != 0 || s.screens[s.at].scale == s.screens[0].scale
         } })
     }
     if !(s.panel is .None) {
@@ -376,34 +384,50 @@ fn lay_windows(s: State, mut sh: ui.app.Shell<Pane, Msg>) {
     sh.every("tick", std.time.millis(if busy(s) { BUSY_MS } else { IDLE_MS }), .Tick)
 }
 
-fn draw_pane(pane: Pane, s: State, mut v: ui.View<Msg>) { match pane { .Bar => draw_bar(s, mut v), .Shade => draw_shade(s, mut v), .Popup => draw_popup(s, mut v), .Panel => draw_panel(s, mut v) } }
+fn draw_pane(pane: Pane, s: State, mut v: ui.View<Msg>) {
+    match pane {
+        // A screen that's gone can still have its windows for a moment.
+        .Bar(n) => if n < s.screens.len() { draw_bar(s, n, mut v) }
+        .Shade(n) => if n < s.screens.len() { draw_shade(s.screens[n], mut v) }
+        .Popup => draw_popup(s, mut v)
+        .Panel => draw_panel(s, mut v)
+    }
+}
 
 /// Gets new windows ready, and does what Windows asked for in between.
 fn join_windows(mut s: State, mut r: ui.app.Runner<Pane, Msg>) needs { Win, Native, std.sys.Fs, ui.WindowHost } {
-    if s.bar_hwnd == 0 {
-        s.bar_hwnd = own_window(TITLE)
-        if s.bar_hwnd != 0 {
-            let _ = Native.attach(s.bar_hwnd, r.window_handle(.Bar), KIND_BAR)
-            dock(mut s)
+    let flags = Native.take_flags()
+    for n in 0..s.screens.len() {
+        if s.screens[n].shade_hwnd == 0 {
+            s.screens[n].shade_hwnd = own_window(shade_title(n))
+            if s.screens[n].shade_hwnd != 0 { clear_window(s.screens[n].shade_hwnd) }
+        }
+        let first = s.screens[n].hwnd == 0
+        if first {
+            s.screens[n].hwnd = own_window(bar_title(n))
+            if s.screens[n].hwnd == 0 { continue }
+            let _ = Native.attach(s.screens[n].hwnd, r.window_handle(.Bar(n)), KIND_BAR)
+            clear_window(s.screens[n].hwnd)
+        }
+        if s.screens[n].loose || flags & FLAG_REDOCK != 0 {
+            if !first { release_edge(s.screens[n].hwnd) }
+            dock(mut s, n)
+        }
+        if first && n == 0 {
             // First, so that apps send their icons here and not to Explorer.
             Native.hide_taskbar(if s.prefs.hide_taskbar { 1 } else { 0 })
             Native.tray_start()
             Native.apps_refresh(launch_px(s).to_u32())
         }
     }
-    let flags = Native.take_flags()
-    if flags & FLAG_PROMPT != 0 { open_panel(mut s, .Prompt) }
-    if flags & FLAG_REDOCK != 0 {
-        release_edge(s.bar_hwnd)
-        dock(mut s)
-    }
+    if flags & FLAG_PROMPT != 0 { s.over = screen_in_use(s); open_panel(mut s, .Prompt) }
     // Turning do not disturb on or off in Windows counts for the bar too.
     let choice = Native.notes_choice()
     if choice != 0 { s.prefs.quiet = choice == 1 }
     Native.notes_hold(if !takes_over(s) { 0 } else if s.prefs.quiet { 2 } else { 1 })
     settle(mut s)
     // Over a fullscreen app the bar is hidden, so the key keeps its usual use there.
-    Native.win_key_mine(if s.prefs.win_key && !s.hidden { 1 } else { 0 })
+    Native.win_key_mine(if s.prefs.win_key && !s.playing { 1 } else { 0 })
     Native.hide_taskbar(if s.prefs.hide_taskbar { 1 } else { 0 })
     if s.popup_hwnd == 0 && !(s.popup is .None) {
         s.popup_hwnd = own_window(POPUP_TITLE)
@@ -417,30 +441,43 @@ fn join_windows(mut s: State, mut r: ui.app.Runner<Pane, Msg>) needs { Win, Nati
             let _ = Win.set_foreground(s.panel_hwnd)
         }
     }
+    place_windows(s)
 }
 
+/// Draws what changed on one bar. `all` says that something did.
+fn renew_bar(mut s: State, n: u64, all: bool, mut r: ui.app.Runner<Pane, Msg>) needs { Win, Native, std.sys.Fs, ui.WindowHost } {
+    let changed = all
+    let icon_px = (icon_w(s.prefs) * s.screens[n].scale).to_u64()
+    while next_icon(mut s, n, icon_px) is .Some(got) {
+        let old = s.apps[got.0].looks[n].icon
+        let id = ui.ImageId.none()
+        let _ = r.with_window(.Bar(n)) { mut w => id = w.replace_image(old, got.1, icon_px, icon_px) }
+        s.apps[got.0].looks[n].icon = id
+        changed = true
+    }
+    let flowed = flow(mut s, n, r.now_ns())
+    let _ = r.with_window(.Bar(n)) { mut w =>
+        if refresh_pictures(mut s, n, mut w) { changed = true }
+        if refresh_toast(mut s, n, mut w) { changed = true }
+        if refresh_glass(mut s.screens[n], s.prefs, mut w, flowed) { changed = true }
+    }
+    if changed || flowed { r.invalidate(.Bar(n)) }
+    let shaded = false
+    let _ = r.with_window(.Shade(n)) { mut w => shaded = refresh_shade(mut s.screens[n], s.prefs, mut w) }
+    if shaded { r.invalidate(.Shade(n)) }
+}
 /// Takes in what arrived from OpenCode and Windows, and draws what changed because of it.
 fn renew(mut s: State, mut r: ui.app.Runner<Pane, Msg>) needs { Win, Native, std.sys.Fs, std.sys.Env, ui.WindowHost } {
     load_launches(mut s)
-    if follow_ask(mut s) { r.invalidate(.Bar); r.invalidate(.Panel) }
+    let all = follow_ask(mut s)
+    if all { r.invalidate(.Panel) }
     if meet_need(mut s.prompt, s.ask) { r.invalidate(.Panel) }
     keep_ask(mut s)
-    let icon_px = (icon_w(s.prefs) * s.scale).to_u64()
-    while next_icon(mut s, icon_px) is .Some(got) {
-        let old = s.apps[got.0].icon
-        let id = ui.ImageId.none()
-        let _ = r.with_window(.Bar) { mut w => id = w.replace_image(old, got.1, icon_px, icon_px) }
-        s.apps[got.0].icon = id
-        r.invalidate(.Bar)
+    if glide(mut s, r.now_ns()) { all = true }
+    for n in 0..s.screens.len() {
+        // The window of a new screen opens next turn.
+        if r.is_open(.Bar(n)) && r.is_open(.Shade(n)) { renew_bar(mut s, n, all, mut r) }
     }
-    let flowed = flow(mut s, r.now_ns())
-    if glide(mut s, r.now_ns()) || flowed { r.invalidate(.Bar) }
-    let changed = false
-    let _ = r.with_window(.Bar) { mut w => changed = refresh_pictures(mut s, mut w); if refresh_toast(mut s, mut w) { changed = true }; if refresh_glass(mut s, mut w, flowed) { changed = true } }
-    if changed { r.invalidate(.Bar) }
-    let shaded = false
-    let _ = r.with_window(.Shade) { mut w => shaded = refresh_shade(mut s, mut w) }
-    if shaded { r.invalidate(.Shade) }
     if s.popup is .None {
         // The tray list's pictures closed with it.
         if s.popup_hwnd != 0 { for i in 0..s.tray.len() { s.tray[i].icon = ui.ImageId.none(); s.tray[i].drawn = 0 } }
@@ -473,9 +510,9 @@ fn renew(mut s: State, mut r: ui.app.Runner<Pane, Msg>) needs { Win, Native, std
 
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env } {
     provide { Win, Native, ui.WindowHost } {
-        if Native.guard() != 0 || own_window(TITLE) != 0 { return 0 }
+        if Native.guard() != 0 || own_window(bar_title(0)) != 0 { return 0 }
         Native.init()
-        let s = State { scale: Win.system_dpi().to_f32() / 96.0 }
+        let s = State {}
         load(mut s)
         scan(mut s)
         Native.status(mut s.status)
@@ -483,7 +520,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env } {
         defer r.close()
         r.font(GLYPHS, "Segoe Fluent Icons")
         let drawn_rev: u64 = 0
-        while r.next(mut s, { s, mut sh => lay_windows(s, mut sh) }, { pane, s, mut v => draw_pane(pane, s, mut v) }, { mut s, move msg, mut cmds => update(mut s, msg, mut cmds) }) {
+        while r.next(mut s, { s, mut sh => lay_windows(s, mut sh) }, { pane, s, mut v => draw_pane(pane, s, mut v) }, { mut s, move msg, mut cmds => point_at(mut s); update(mut s, msg, mut cmds) }) {
             join_windows(mut s, mut r)
             renew(mut s, mut r)
             if drawn_rev != s.popup_rev && (s.popup is .None || s.popup_hwnd != 0) {
@@ -492,7 +529,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env } {
             }
         }
         Native.thumbs_clear()
-        if s.bar_hwnd != 0 { release_edge(s.bar_hwnd) }
+        for c in s.screens { if c.hwnd != 0 { release_edge(c.hwnd) } }
         Native.job_stop(JOB_LISTEN)
         Native.panels_stop()
         Native.notes_stop()
