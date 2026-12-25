@@ -17,6 +17,7 @@ extern service Win {
     fn system_dpi() -> u32 = "GetDpiForSystem"
     fn local_time(mut t: SystemTime) = "GetLocalTime"
     fn dwm_attribute(hwnd: u64, attr: u32, @ptr mut out: [u32], size: u32) -> i32 = "DwmGetWindowAttribute"
+    fn set_dwm_attribute(hwnd: u64, attr: u32, @ptr value: [u32], size: u32) -> i32 = "DwmSetWindowAttribute"
     fn system_rect(action: u32, param: u32, mut r: Rect, flags: u32) -> i32 = "SystemParametersInfoW"
     fn app_bar(msg: u32, mut data: AppBarData) -> u64 = "bar_app_bar"
     fn post(hwnd: u64, msg: u32, w: u64, l: i64) -> i32 = "PostMessageW"
@@ -24,10 +25,10 @@ extern service Win {
     fn cursor(mut at: Cursor) -> i32 = "GetCursorPos"
 }
 
-/// The helpers in `native.c` and `tray.c`.
+/// The helpers in `native.c`, `opencode.c`, `panels.c` and `tray.c`.
 extern service Native {
     fn init() = "bar_init"
-    fn attach(hwnd: u64, host: u64, main_window: u32) -> u32 = "bar_attach"
+    fn attach(hwnd: u64, host: u64, kind: u32) -> u32 = "bar_attach"
     fn take_flags() -> u32 = "bar_take_flags"
     fn take_flash() -> u64 = "bar_take_flash"
     fn pointer(bar: u64, popup: u64) -> u32 = "bar_pointer"
@@ -39,20 +40,42 @@ extern service Native {
     fn launch(id: [u8], exe: [u8], admin: u32) = "bar_launch"
     fn open(target: [u8]) = "bar_open"
     fn win_key(vk: u32) = "bar_win_key"
-    fn hidden_icons() = "bar_hidden_icons"
     fn login(mode: u32) -> u32 = "bar_login"
     fn thumbs_clear() = "bar_thumbs_clear"
     fn thumb(popup: u64, src: u64, x: i32, y: i32, w: i32, h: i32) -> u32 = "bar_thumb"
     fn volume(delta: i32, mute: u32) = "bar_volume"
+    fn set_volume(level: i32) = "bar_set_volume"
     fn status(mut s: Status) = "bar_status"
+
+    fn apps_refresh(size: u32) = "bar_apps_refresh"
+    fn apps_rev() -> u32 = "bar_apps_rev"
+    fn apps_list(mut out: [u8]) -> u64 = "bar_apps_list"
+    fn apps_icon(id: [u8], size: u32, mut out: [u8]) -> u32 = "bar_apps_icon"
+    fn win_key_mine(on: u32) = "bar_win_key_mine"
+    fn brightness(level: i32) -> i32 = "bar_brightness"
+    fn power(what: u32) = "bar_power"
+    fn wifi_list(scan: u32, mut out: [u8]) -> u64 = "bar_wifi_list"
+    fn wifi_radio(on: u32) = "bar_wifi_radio"
+    fn wifi_leave() = "bar_wifi_leave"
+    fn wifi_join(ssid: [u8], key: [u8]) -> u32 = "bar_wifi_join"
+    fn panels_stop() = "bar_panels_stop"
+
+    fn job_start(slot: u32, args: [u8]) = "bar_job_start"
+    fn job_stop(slot: u32) = "bar_job_stop"
+    fn job_state(slot: u32) -> u32 = "bar_job_state"
+    fn job_ready(slot: u32) -> u64 = "bar_job_ready"
+    fn job_read(slot: u32, mut out: [u8]) -> u64 = "bar_job_read"
+    fn open_session(id: [u8], dir: [u8]) = "bar_open_session"
 
     fn tray_start() = "bar_tray_start"
     fn tray_stop() = "bar_tray_stop"
+    fn hide_taskbar(on: u32) = "bar_hide_taskbar"
+    fn guard() -> u32 = "bar_guard"
     fn tray_list(mut out: [u64]) -> u64 = "bar_tray_list"
     fn tray_tip(key: u64, mut out: [u8]) -> u64 = "bar_tray_tip"
+    fn tray_window(key: u64) -> u64 = "bar_tray_window"
     fn tray_icon(key: u64, size: u32, mut out: [u8]) -> u32 = "bar_tray_icon"
     fn tray_place(key: u64, x: i32, y: i32, w: i32, h: i32) = "bar_tray_place"
-    fn tray_hover(key: u64, over: u32) = "bar_tray_hover"
     fn tray_click(key: u64, which: u32) = "bar_tray_click"
     fn button(hwnd: u64, mut b: Button) = "bar_button"
     fn badge(hwnd: u64, size: u32, mut out: [u8]) -> u32 = "bar_badge"
@@ -108,6 +131,10 @@ const WS_EX_TOOLWINDOW: u64 = 0x80
 const WS_EX_APPWINDOW: u64 = 0x40000
 const WS_EX_NOACTIVATE: u64 = 0x8000000
 const DWMWA_CLOAKED: u32 = 14
+const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33
+const DWMWA_BORDER_COLOR: u32 = 34
+const DWMWCP_ROUND: u32 = 2
+const DWMWA_COLOR_NONE: u32 = 0xFFFFFFFE
 const SW_MINIMIZE: i32 = 6
 const SW_RESTORE: i32 = 9
 const SPI_GETWORKAREA: u32 = 0x30
@@ -121,6 +148,10 @@ const WM_SYSCOMMAND: u32 = 0x112
 const SC_CLOSE: u64 = 0xF060
 const VK_SHIFT: i32 = 0x10
 const FLAG_REDOCK: u32 = 1
+const FLAG_PROMPT: u32 = 2
+const KIND_POPUP: u32 = 0
+const KIND_BAR: u32 = 1
+const KIND_PANEL: u32 = 2
 const OVER_BAR: u32 = 1
 const OVER_POPUP: u32 = 2
 const PRESSED_ELSEWHERE: u32 = 4
@@ -185,6 +216,12 @@ fn animations_on() -> bool needs { Win } {
     on.left != 0
 }
 
+/// Cuts a window's corners off at Windows' own radius, 8 points, without the border that comes with it.
+fn round_window(hwnd: u64) needs { Win } {
+    let _ = Win.set_dwm_attribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, [DWMWCP_ROUND], 4)
+    let _ = Win.set_dwm_attribute(hwnd, DWMWA_BORDER_COLOR, [DWMWA_COLOR_NONE], 4)
+}
+
 /// Finds one of the bar's own windows by its title.
 fn own_window(name: str) -> u64 needs { Win } {
     let class = std.utf16.utf8_to_utf16("BloodUiWindowClass")
@@ -241,4 +278,27 @@ fn button_of(hwnd: u64) -> Button needs { Native } {
 fn release_edge(hwnd: u64) needs { Win } {
     let d = AppBarData { hwnd }
     let _ = Win.app_bar(ABM_REMOVE, mut d)
+}
+
+/// Windows' last list of nearby networks. `scan` also starts looking for new ones.
+fn networks_text(scan: u32) -> str needs { Native } {
+    let buf = std.Vec.filled<u8>(16384, 0)
+    let n = Native.wifi_list(scan, mut buf)
+    text_of(buf, n)
+}
+
+fn start_job(slot: u32, args: str) needs { Native } { Native.job_start(slot, std.bytes.of_str(args)) }
+
+fn job_of(slot: u32) -> Job needs { Native } {
+    let n = Native.job_state(slot)
+    if n == 1 { .Running } else if n == 2 { .Done } else if n == 3 { .Failed } else { .Idle }
+}
+
+/// The whole lines a background program has printed since the last call.
+fn job_text(slot: u32) -> str needs { Native } {
+    let ready = Native.job_ready(slot)
+    if ready == 0 { return "" }
+    let buf = std.Vec.filled<u8>(ready, 0)
+    let n = Native.job_read(slot, mut buf)
+    text_of(buf, n)
 }

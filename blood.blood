@@ -1,0 +1,313 @@
+/// Blood that follows the pointer over the bar: a few hundred beads that cling, stretch, fall and
+/// soak into the line below. They're drawn as one lit surface, printed in small squares.
+namespace bar
+
+const MAX_BEADS: u64 = 220
+/// What one click spatters.
+const BLOT_BEADS: u64 = 14
+const RAYS: u64 = 11
+const RAY_BEADS: u64 = 3
+const SPLASH_BEADS: u64 = BLOT_BEADS + RAYS * RAY_BEADS
+const TURN: f32 = 6.2831855
+/// Points per second, squared, for a bar at full size.
+const GRAVITY: f32 = 430.0
+/// How far beads feel each other, and how close they settle.
+const REACH: f32 = 6.5
+const APART: f32 = 2.3
+/// How far a bead's body reaches into the surface.
+const BODY: f32 = 3.7
+/// The pointer sheds a bead this often, in points, or further apart when it's fast.
+const SHED_EVERY: f32 = 3.0
+const MOST_PER_SECOND: f32 = 150.0
+/// A pointer at rest drips this often, in seconds, and then stops.
+const DRIP_EVERY: f32 = 0.6
+const DRIP_FOR: f32 = 2.6
+/// Points per second, so a pointer that jumps across the screen doesn't throw beads with it.
+const FASTEST: f32 = 700.0
+/// The longest step the beads take at once.
+const STEP: f32 = 0.0085
+
+/// Positions and speeds are in points from the bar's top left corner. `held` is how long the bead
+/// still clings to the pointer, `stuck` how long it stays where it was thrown before it runs down,
+/// and `mass` shrinks as it soaks away.
+@derive(Copy) struct Bead { x: f32, y: f32, vx: f32, vy: f32, held: f32, mass: f32, stuck: f32 = 0.0 }
+
+struct Blood {
+    /// Something still moves, so the bar needs every frame.
+    flowing: bool = false
+    beads: Vec<Bead> = []
+    /// How wet the line under each column of squares is, from 0 to 1.
+    soaked: Vec<f32> = []
+    /// Where the pointer was over the bar, and for how long it has rested there.
+    from: Option<(f32, f32)> = .None
+    rest: f32 = 0.0
+    /// Distance and time not yet turned into beads.
+    moved: f32 = 0.0
+    waited: f32 = 0.0
+    last_ns: u64 = 0
+    seed: u32 = 2463534242
+}
+
+/// The bar the blood runs in: its width, the height of the line it lands on, the side of a printed
+/// square, all in points, and its size, where 1 is full size.
+@derive(Copy) struct Basin { w: f32, floor: f32, cell: f32, k: f32 }
+
+/// The next random number from 0 to 1.
+fn chance(mut b: Blood) -> f32 {
+    let x = b.seed
+    x = x ^ (x << 13)
+    x = x ^ (x >> 17)
+    x = x ^ (x << 5)
+    b.seed = x
+    (x >> 8).to_f32() / 16777216.0
+}
+
+fn shed(mut b: Blood, x: f32, y: f32, vx: f32, vy: f32, held: f32) {
+    if b.beads.len() < MAX_BEADS { b.beads.push(Bead { x, y, vx, vy, held, mass: 1.0 }) }
+}
+
+/// Sheds beads along the pointer's way, or lets a drop grow under it while it rests.
+fn feed(mut b: Blood, at: (f32, f32), k: f32, dt: f32) {
+    let .Some(from) = b.from else { b.from = .Some(at); b.rest = 0.0; b.waited = 0.0; b.moved = 0.0; return }
+    let dx = at.0 - from.0
+    let dy = at.1 - from.1
+    let far = std.f32.sqrt(dx * dx + dy * dy)
+    b.from = .Some(at)
+    if far > 0.2 {
+        b.rest = 0.0
+        b.waited = 0.0
+        b.moved += far
+        let every = std.f32.max(SHED_EVERY * k, far / dt / MOST_PER_SECOND)
+        let push = std.num.clamp(dx / dt * 0.3, -300.0, 300.0)
+        let lift = std.num.clamp(dy / dt * 0.2, -120.0, 120.0)
+        while b.moved >= every {
+            b.moved -= every
+            let back = std.num.clamp(b.moved / far, 0.0, 1.0)
+            let (a, c, d) = (chance(mut b), chance(mut b), chance(mut b))
+            shed(mut b, at.0 - dx * back + (a - 0.5) * 3.0 * k, at.1 - dy * back + (c - 0.5) * 3.0 * k, push * (0.6 + 0.5 * d), lift - 20.0 * c * k, 0.05 + 0.22 * d * d)
+        }
+        return
+    }
+    b.rest += dt
+    b.waited += dt
+    if b.rest < DRIP_FOR && b.waited >= DRIP_EVERY {
+        b.waited = 0.0
+        for i in 0..5 {
+            let a = chance(mut b)
+            shed(mut b, at.0 + (a - 0.5) * 2.0 * k, at.1 + (3.0 + i.to_f32()) * k, 0.0, 0.0, 0.18)
+        }
+    }
+}
+
+/// Spatters blood around `at`: a blot in the middle, and rays of ever smaller drops.
+fn splash(mut b: Blood, at: (f32, f32), k: f32) {
+    // The newest blood matters most, so the oldest makes room.
+    let extra = b.beads.len() + SPLASH_BEADS
+    if extra > MAX_BEADS { b.beads = b.beads[extra - MAX_BEADS..].to_vec() }
+    for _ in 0..BLOT_BEADS {
+        let turn = chance(mut b) * TURN
+        let far = std.f32.sqrt(chance(mut b)) * 5.0 * k
+        let wait = 0.1 + 0.4 * chance(mut b)
+        b.beads.push(Bead { x: at.0 + std.f32.cos(turn) * far * 1.3, y: at.1 + std.f32.sin(turn) * far, vx: 0.0, vy: 0.0, held: 0.0, mass: 1.0, stuck: wait })
+    }
+    for ray in 0..RAYS {
+        let turn = (ray.to_f32() + chance(mut b) * 0.8) / RAYS.to_f32() * TURN
+        let reach = 0.55 + 0.45 * chance(mut b)
+        for i in 0..RAY_BEADS {
+            // The bar is a strip, so the rays are longer sideways.
+            let out = (i.to_f32() + 0.6 + 0.6 * chance(mut b)) / RAY_BEADS.to_f32() * reach
+            let wait = 0.25 + 0.6 * chance(mut b)
+            b.beads.push(Bead { x: at.0, y: at.1, vx: std.f32.cos(turn) * out * 640.0 * k, vy: std.f32.sin(turn) * out * 300.0 * k, held: 0.0, mass: 1.05 - 0.6 * out, stuck: wait })
+        }
+    }
+    b.flowing = true
+}
+
+/// Beads near each other share their speed, which makes the blood thick, and keep a small distance.
+fn mingle(mut b: Blood, k: f32, dt: f32) {
+    let reach = REACH * k
+    let apart = APART * k
+    let n = b.beads.len()
+    for i in 0..n {
+        let p = b.beads[i]
+        if p.stuck > 0.0 { continue }
+        for j in i + 1..n {
+            let q = b.beads[j]
+            if q.stuck > 0.0 { continue }
+            let dx = q.x - p.x
+            let dy = q.y - p.y
+            if std.f32.abs(dx) >= reach || std.f32.abs(dy) >= reach { continue }
+            let far = std.f32.max(0.05, std.f32.sqrt(dx * dx + dy * dy))
+            if far >= reach { continue }
+            let near = 1.0 - far / reach
+            let share = std.f32.min(0.4, near * 9.0 * dt)
+            // Pushes when too close, and pulls a little when further away, so strands hold together.
+            let pull = if far < apart { (far / apart - 1.0) * 900.0 } else { near * 130.0 }
+            let ax = (q.vx - p.vx) * share + dx / far * pull * k * dt
+            let ay = (q.vy - p.vy) * share + dy / far * pull * k * dt
+            b.beads[i].vx += ax
+            b.beads[i].vy += ay
+            b.beads[j].vx -= ax
+            b.beads[j].vy -= ay
+        }
+    }
+}
+
+fn step_beads(mut b: Blood, at: Option<(f32, f32)>, basin: Basin, dt: f32) {
+    let k = basin.k
+    mingle(mut b, k, dt)
+    let rest = basin.floor - 0.9 * k
+    for i in 0..b.beads.len() {
+        let p = b.beads[i]
+        if p.stuck > 0.0 {
+            p.stuck -= dt
+            let slow = std.f32.exp(dt * -16.0)
+            p.vx *= slow
+            p.vy *= slow
+        } else if p.held > 0.0 && at is .Some(hand) {
+            // Clings to the pointer, but lags behind it.
+            p.held -= dt
+            p.vx += ((hand.0 - p.x) * 150.0 - p.vx * 9.0) * dt
+            p.vy += ((hand.1 + 5.0 * k - p.y) * 150.0 - p.vy * 9.0) * dt
+        } else {
+            p.held = 0.0
+            p.vy += GRAVITY * k * dt
+            p.vx *= 1.0 - 1.4 * dt
+        }
+        p.vx = std.num.clamp(p.vx, -FASTEST, FASTEST)
+        p.vy = std.num.clamp(p.vy, -FASTEST, FASTEST)
+        p.x += p.vx * dt
+        p.y += p.vy * dt
+        if p.y >= rest {
+            p.y = rest
+            let hit = p.vy
+            p.vy = 0.0
+            if hit > 95.0 * k && p.mass > 0.9 {
+                // A hard landing throws some of it up again.
+                p.mass = 0.8
+                let (a, c) = (chance(mut b), chance(mut b))
+                if a < 0.45 { p.vy = 0.0 - hit * (0.22 + 0.3 * c); p.vx += (c - 0.5) * 150.0 * k; p.mass = 0.5 }
+            }
+            p.vx *= 1.0 - std.f32.min(0.9, 7.0 * dt)
+            p.mass -= dt * 1.15
+            let col = (p.x / basin.cell).to_i64()
+            if col >= 0 && col.to_u64() < b.soaked.len() { b.soaked[col.to_u64()] = 1.0 }
+        }
+        b.beads[i] = p
+    }
+}
+
+/// Moves everything `dt` seconds on. `at` is the pointer, if it's over the bar.
+fn bleed(mut b: Blood, at: Option<(f32, f32)>, basin: Basin, dt: f32) {
+    let cols = std.f32.ceil(basin.w / basin.cell).to_u64()
+    if b.soaked.len() != cols { b.soaked = std.Vec.filled<f32>(cols, 0.0) }
+    match at {
+        .Some(p) => feed(mut b, p, basin.k, dt)
+        .None => b.from = .None
+    }
+    let left = dt
+    while left > 0.0001 {
+        let part = std.f32.min(left, STEP)
+        step_beads(mut b, at, basin, part)
+        left -= part
+    }
+    b.beads.retain { p => p.mass > 0.05 && p.x > -20.0 && p.x < basin.w + 20.0 }
+    let wet = false
+    let fade = std.f32.exp(dt * -2.6)
+    let was = 0.0f32
+    for i in 0..cols {
+        let now = b.soaked[i]
+        if now == 0.0 && was == 0.0 && (i + 1 == cols || b.soaked[i + 1] == 0.0) { continue }
+        // The line draws it sideways as it dries.
+        let next = if i + 1 < cols { b.soaked[i + 1] } else { 0.0 }
+        let mixed = (now + (std.f32.max(was, next) - now) * std.f32.min(0.3, 5.0 * dt)) * fade
+        was = now
+        b.soaked[i] = if mixed < 0.02 { 0.0 } else { mixed }
+        if mixed >= 0.02 { wet = true }
+    }
+    b.flowing = !b.beads.is_empty() || wet || (b.from is .Some(_) && b.rest < DRIP_FOR)
+}
+
+fn blend_part(from: u32, to: u32, t: f32, shift: u32) -> u32 {
+    let a = ((from >> shift) & 255).to_f32()
+    let b = ((to >> shift) & 255).to_f32()
+    (a + (b - a) * t).to_u32() << shift
+}
+
+/// From one color to another, by `t` from 0 to 1.
+fn blend(from: u32, to: u32, t: f32) -> ui.Color {
+    ui.Color.from_rgb(blend_part(from, to, t, 16) | blend_part(from, to, t, 8) | blend_part(from, to, t, 0), 1.0)
+}
+
+/// The surface: how much blood each square holds, for the columns from `first`, `cols` wide.
+fn surface_of(b: Blood, basin: Basin, first: i64, cols: u64, rows: u64) -> Vec<f32> {
+    let field = std.Vec.filled<f32>(cols * rows, 0.0)
+    let c = basin.cell
+    let body = BODY * basin.k
+    for p in b.beads {
+        let x0 = std.num.max(first, std.f32.floor((p.x - body) / c).to_i64())
+        let x1 = std.num.min(first + cols.to_i64() - 1, std.f32.floor((p.x + body) / c).to_i64())
+        let y0 = std.num.max(0, std.f32.floor((p.y - body) / c).to_i64())
+        let y1 = std.num.min(rows.to_i64() - 1, std.f32.floor((p.y + body) / c).to_i64())
+        for y in y0..y1 + 1 {
+            for x in x0..x1 + 1 {
+                let dx = (x.to_f32() + 0.5) * c - p.x
+                let dy = (y.to_f32() + 0.5) * c - p.y
+                let q = 1.0 - (dx * dx + dy * dy) / (body * body)
+                if q > 0.0 {
+                    let at = y.to_u64() * cols + (x - first).to_u64()
+                    field[at] = field[at] + q * q * p.mass
+                }
+            }
+        }
+    }
+    field
+}
+
+/// Draws over the whole bar, `line` being the thickness of the line at its bottom.
+fn draw_blood(b: Blood, basin: Basin, line: f32, mut v: ui.View<Msg>) {
+    let c = basin.cell
+    v.canvas("pace", ui.Size { w: 1.0, h: 1.0 }) { mut c, _ =>
+        // A stroke that changes with time keeps frames coming at the display's own pace.
+        c.line(ui.canvas.Pt.new(0.0, 0.5), ui.canvas.Pt.new(1.0, 0.5), ui.canvas.StrokeStyle { ink: ui.Color.from_rgb(0x0a0a0a, 0.02), drift: .Breathe { period_ns: 1000000000, low: 0.5 } })
+    }
+    v.col("blood", ui.Box { w: .Fixed(basin.w), h: .Fill }) { mut v =>
+        for i in 0..b.soaked.len() {
+            let wet = b.soaked[i]
+            if wet > 0.0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(i.to_f32() * c, basin.floor, c, line), fill: blend(0x3a3a40, 0xdc1f3a, std.f32.min(1.0, wet * 1.3)) }) }
+        }
+        if b.beads.is_empty() { return }
+        let lo = basin.w
+        let hi: f32 = 0.0
+        for p in b.beads { lo = std.f32.min(lo, p.x); hi = std.f32.max(hi, p.x) }
+        let first = std.num.max(0, std.f32.floor((lo - BODY * basin.k) / c).to_i64() - 1)
+        let last = std.num.min(b.soaked.len().to_i64() - 1, std.f32.floor((hi + BODY * basin.k) / c).to_i64() + 1)
+        if last <= first { return }
+        let cols = (last - first + 1).to_u64()
+        let rows = std.f32.floor(basin.floor / c + 0.01).to_u64()
+        let field = surface_of(b, basin, first, cols, rows)
+        for y in 0..rows {
+            for x in 0..cols {
+                let at = y * cols + x
+                let thick = field[at]
+                if thick < 0.2 { continue }
+                let left = if x > 0 { field[at - 1] } else { 0.0 }
+                let right = if x + 1 < cols { field[at + 1] } else { 0.0 }
+                let up = if y > 0 { field[at - cols] } else { 0.0 }
+                let down = if y + 1 < rows { field[at + cols] } else { thick }
+                // The slope tells which way the surface faces. Light comes from the upper left.
+                let nx = (std.f32.min(left, 1.6) - std.f32.min(right, 1.6)) * 1.1
+                let ny = (std.f32.min(up, 1.6) - std.f32.min(down, 1.6)) * 1.1
+                let long = std.f32.sqrt(nx * nx + ny * ny + 1.0)
+                let lit = std.f32.max(0.0, (nx * -0.5 + ny * -0.68 + 0.54) / long)
+                let shine = std.f32.max(0.0, (lit - 0.86) / 0.14)
+                let edge = std.f32.min(1.0, (thick - 0.2) / 0.28)
+                let ink = if shine > 0.0 { blend(0xee2f4a, 0xffe3dc, shine * shine * 0.9) } else { blend(0x7d0f22, 0xee2f4a, std.f32.min(1.0, lit * 1.16)) }
+                // Printed: the darker the spot, the smaller its square.
+                let side = c * edge * std.f32.min(1.0, 0.62 + 0.5 * lit)
+                let gap = (c - side) / 2.0
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new((first.to_f32() + x.to_f32()) * c + gap, y.to_f32() * c + gap, side, side), fill: ink })
+            }
+        }
+    }
+}

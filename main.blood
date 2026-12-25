@@ -3,46 +3,60 @@ namespace bar
 
 const TITLE: str = "Blood Bar"
 const POPUP_TITLE: str = "Blood Bar Popup"
+const PANEL_TITLE: str = "Blood Bar Panel"
 const IDLE_MS: i64 = 250
 const BUSY_MS: i64 = 50
 /// How long the pointer rests on a button before its preview opens, and is away before it closes.
 const HOVER_TICKS: u64 = 7
 const AWAY_TICKS: u64 = 6
 const STATUS_MS: i64 = 2000
+const WIFI_MS: i64 = 1000
 const BLINK_EVERY_MS: i64 = 4600
 const BLINK_TICKS: u64 = 3
 /// How long the bar keeps up with the pointer after it stops.
 const LOOK_TICKS: u64 = 10
+/// The shortest time between two steps of the blood.
+const FRAME_NS: u64 = 2000000
 
 const VK_TAB: u32 = 0x09
 const KEY_A: u32 = 0x41
 const KEY_D: u32 = 0x44
 const KEY_N: u32 = 0x4E
-const KEY_S: u32 = 0x53
-const KEY_X: u32 = 0x58
 
-@derive(Copy, Eq) enum Pane { Bar, Popup }
+@derive(Copy, Eq) enum Pane { Bar, Popup, Panel }
 
-/// What the popup shows. `u64` is a position in `State.apps`, or a tray icon's key for `TrayTip`.
-/// `BarMenu` and `Prefs` hold their x position.
-@derive(Copy, Eq) enum Popup { None, Tip(u64), Preview(u64), Menu(u64), BarMenu(i64), Prefs(i64), TrayTip(u64) }
+/// The two panels that can be typed in. Unlike the popup, they take the focus.
+@derive(Copy, Eq) enum Panel { None, Prompt, Quick }
 
-/// What the pointer is over: a position in `State.apps`, or a tray icon's key.
-@derive(Copy, Eq) enum Spot { App(u64), Tray(u64) }
+/// What the popup shows. `u64` is a position in `State.apps`, and `i64` is where the popup points.
+@derive(Copy, Eq) enum Popup { None, Tip(u64), Preview(u64), Menu(u64), BarMenu(i64), WidgetMenu(Widget, i64), Prefs(i64), TrayList(i64) }
 
-@derive(Copy, Eq) enum Target { TaskManager, Settings, Icons }
+/// The things on the bar's right side that have their own menu.
+@derive(Copy, Eq) enum Widget { Network, Volume, Battery, Clock }
 
-@derive(Copy, Eq) enum Msg {
+@derive(Copy, Eq) enum Target { TaskManager, Taskbar, Networks, Network, Mixer, Sound, Power, Time, Notifications, Icons, Bluetooth, Location }
+
+@derive(Eq) enum Msg {
     Tick
-    /// Also holds the middle of the spot, in points from the bar's left edge.
-    Hover(Spot, i64), Unhover(Spot), Click(u64), New(u64), Admin(u64), Pin(u64), CloseAll(u64)
-    OpenMenu(u64), OpenBarMenu(i64), Dismiss
+    Hover(u64), Unhover(u64), Click(u64), New(u64), Admin(u64), Pin(u64), CloseAll(u64)
+    OpenMenu(u64), OpenBarMenu(i64), OpenWidgetMenu(Widget, i64), OpenTray(i64), Dismiss
+    /// A click where the bar is empty.
+    Splash
+    /// Does nothing.
+    Still
+    /// The pointer moved over the bar.
+    Stir
+    OpenPanel(Panel), FocusField
+    ClickPrompt, Query(str), Choose(u64), TakeHit(u64), Submit, AskNow, NextFolder, Step(i64), Scroll(f32)
+    OpenTerminal, StopAsk, LeaveTalk
+    SetVolume(i64), SetBright(i64), SetWifi(bool)
+    PressNet(str), Password(str), JoinNet, LeaveNet
     Pick(u64), Close(u64)
     Drag(u64, i64), Drop, DragCancel
-    /// Win plus this key, or Win alone for 0.
+    /// Win plus this key.
     Key(u32)
     /// Button 0 is left, 1 right, 2 middle.
-    TrayClick(u64, u32), HiddenIcons
+    TrayClick(u64, u32)
     Volume(i32), Mute
     OpenPrefs
     Slide(Size, i64), SlideEnd(Size, i64)
@@ -89,11 +103,8 @@ struct State {
     popup_stays: bool = false
     /// Changes whenever the popup's content does.
     popup_rev: u64 = 0
-    /// A tray icon's tooltip, and where it points.
-    tip: str = ""
-    tip_x: i64 = 0
-    hover: Option<Spot> = .None
-    hover_x: i64 = 0
+    /// The app under the pointer.
+    hover: Option<u64> = .None
     /// Set once the pointer has used this button, so its preview doesn't open again.
     hover_done: bool = false
     hover_ticks: u64 = 0
@@ -104,6 +115,7 @@ struct State {
     /// Where the pointer was, for the creature that watches it.
     cursor: Cursor = Cursor {}
     look_ticks: u64 = 0
+    blood: Blood = Blood {}
     blink_ticks: u64 = 0
     since_blink: i64 = 0
     /// Windows' animation setting. Without it, creatures still sleep and wake, but don't move.
@@ -112,13 +124,27 @@ struct State {
     since_status: i64 = 0
     bar_hwnd: u64 = 0
     popup_hwnd: u64 = 0
+
+    panel: Panel = .None
+    panel_hwnd: u64 = 0
+    /// The panel has had the focus, so losing it closes the panel.
+    panel_front: bool = false
+    /// The window that was in front before the panel, to go back to.
+    behind: u64 = 0
+    /// Turns until the panel's text field can take the focus.
+    focus_in: u64 = 0
+    prompt: Prompt = Prompt {}
+    ask: Ask = Ask {}
+    quick: Quick = Quick {}
+    since_wifi: i64 = 0
 }
 
 fn busy(s: State) -> bool {
-    !(s.popup is .None) || s.hover is .Some(_) || s.volume_ticks > 0 || s.look_ticks > 0 || s.blink_ticks > 0
+    !(s.popup is .None) || !(s.panel is .None) || s.hover is .Some(_) || s.volume_ticks > 0 || s.look_ticks > 0 || s.blink_ticks > 0 || s.ask.stage is .Starting
 }
 
 fn show(mut s: State, popup: Popup, stays: bool) {
+    s.panel = .None
     s.popup = popup
     s.popup_stays = stays
     s.sliding = false
@@ -130,7 +156,8 @@ fn show(mut s: State, popup: Popup, stays: bool) {
     }
 }
 
-fn hide(mut s: State) { if !(s.popup is .None) { show(mut s, .None, false) } }
+/// Closes whatever is open.
+fn hide(mut s: State) { if !(s.popup is .None) || !(s.panel is .None) { show(mut s, .None, false) } }
 
 /// Points an open popup at its app's new position, or closes it if the app is gone.
 fn follow(mut s: State) {
@@ -186,7 +213,7 @@ fn scan(mut s: State) needs { Win, Native } {
     // Positions now mean different apps.
     if order != order_of(s.apps) {
         s.drag = .None
-        if s.hover is .Some(.App(_)) { s.hover = .None }
+        s.hover = .None
     }
     scan_tray(mut s)
     for i in 0..s.apps.len() {
@@ -199,6 +226,8 @@ fn scan(mut s: State) needs { Win, Native } {
     if s.popup is .Preview(i) && s.apps[i].tasks.len() != before { s.popup_rev += 1 }
 
     s.active = Win.foreground()
+    // While a panel is open, the app behind it still counts as the one in use.
+    if s.panel_hwnd != 0 && s.active == s.panel_hwnd { s.active = s.behind }
     // Windows can leave a window that was just minimized in front.
     if Win.is_iconic(s.active) != 0 { s.active = 0 }
     s.active_app = app_of(s.apps, s.active)
@@ -226,10 +255,7 @@ fn scan_tray(mut s: State) needs { Native } {
     let pairs = std.Vec.filled<u64>(128, 0)
     let count = Native.tray_list(mut pairs)
     for id in sync_tray(mut s.tray, pairs, count) { s.unused.push(id) }
-    if s.popup is .TrayTip(key) {
-        let tip = tray_tip_of(key)
-        if !has_key(s.tray, key) || tip.is_empty() { hide(mut s) } else { s.tip = move tip }
-    }
+    if s.popup is .TrayList(_) { if s.tray.is_empty() { hide(mut s) } else { name_tray(mut s) } }
     for i in 0..s.apps.len() {
         let progress = Button {}
         s.apps[i].badge_from = 0
@@ -243,6 +269,15 @@ fn scan_tray(mut s: State) needs { Native } {
     }
 }
 
+/// Names the tray icons after their tooltip, or their app if they have none.
+fn name_tray(mut s: State) needs { Native } {
+    for i in 0..s.tray.len() {
+        let tip = tray_tip_of(s.tray[i].key)
+        if !tip.is_empty() { s.tray[i].name = move tip }
+        else if s.tray[i].name.is_empty() { s.tray[i].name = app_name_of("", app_exe_of(Native.tray_window(s.tray[i].key))) }
+    }
+}
+
 fn tick(mut s: State) needs { Win, Native } {
     let step = if busy(s) { BUSY_MS } else { IDLE_MS }
     s.since_scan += step
@@ -251,7 +286,8 @@ fn tick(mut s: State) needs { Win, Native } {
     if s.since_scan >= IDLE_MS { s.since_scan = 0; scan(mut s) }
     if s.since_status >= STATUS_MS { s.since_status = 0; Native.status(mut s.status); s.lively = animations_on() }
     move_eyes(mut s, step)
-    if !(s.popup is .None) || s.hover is .Some(_) { watch_pointer(mut s) }
+    if !(s.panel is .None) { watch_panel(mut s, step) }
+    else if !(s.popup is .None) || s.hover is .Some(_) { watch_pointer(mut s) }
 }
 
 /// Follows the pointer and times the blinks of the creature in use.
@@ -265,12 +301,41 @@ fn move_eyes(mut s: State, step: i64) needs { Win } {
     if s.since_blink >= BLINK_EVERY_MS { s.since_blink = 0; s.blink_ticks = BLINK_TICKS }
 }
 
+fn drips(s: State) -> bool { s.prefs.drip && s.lively && !s.hidden }
+
+fn basin_of(s: State) -> Basin {
+    let k = bar_h(s.prefs) / FULL_SIZE.to_f32()
+    Basin { w: s.width, floor: bar_h(s.prefs) - edge_h(s), cell: std.f32.max(1.0, std.f32.round(1.4 * k * s.scale)) / s.scale, k }
+}
+
+/// The pointer in points from the bar's top left corner, if it's over the bar.
+fn over_bar(s: State) -> Option<(f32, f32)> needs { Win } {
+    let at = Cursor {}
+    if Win.cursor(mut at) == 0 { return .None }
+    let x = at.x.to_f32() / s.scale - s.left
+    let y = at.y.to_f32() / s.scale - s.top
+    if x >= 0.0 && y >= 0.0 && x < s.width && y < bar_h(s.prefs) { .Some((x, y)) } else { .None }
+}
+
+/// Moves the blood on to the time `now`. True if the bar needs drawing again.
+fn flow(mut s: State, now: u64) -> bool needs { Win } {
+    if !s.blood.flowing { return false }
+    if !drips(s) { s.blood = Blood {}; return true }
+    // Drawing waits for the display, so this only skips messages that come in a burst.
+    let passed = now.saturating_sub(s.blood.last_ns)
+    if passed < FRAME_NS { return false }
+    s.blood.last_ns = now
+    let dt = std.f32.min(0.034, passed.to_f64().to_f32() / 1000000000.0)
+    bleed(mut s.blood, over_bar(s), basin_of(s), dt)
+    true
+}
+
 fn has_creature(s: State, app: Option<u64>) -> bool { app is .Some(i) && s.apps[i].creature is .Some(_) }
 
 /// How an app's creature should look now: awake while in use, pointed at or wanting attention.
 fn face_of(s: State, i: u64) -> Face {
     let on = s.active_app is .Some(k) && k == i
-    let pointed = s.hover is .Some(h) && h == Spot.App(i)
+    let pointed = s.hover is .Some(h) && h == i
     let calls = s.apps[i].flash || (s.prefs.unread && s.apps[i].badge_rev != 0)
     let grey = !s.prefs.color
     if !on && !pointed && !calls { return Face { grey } }
@@ -284,11 +349,11 @@ fn watch_pointer(mut s: State) needs { Native } {
     // A slider can be dragged past the edge of the panel.
     let closes = if s.sliding { PRESSED_ESC } else { PRESSED_ELSEWHERE | PRESSED_ESC }
     if at & closes != 0 { hide(mut s); s.hover_done = true }
-    if at & OVER_BAR == 0 { leave_tray(s); s.hover = .None }
+    if at & OVER_BAR == 0 { s.hover = .None }
 
-    if s.hover is .Some(spot) && !s.hover_done && s.drag is .None && !s.popup_stays {
+    if s.hover is .Some(i) && !s.hover_done && s.drag is .None && !s.popup_stays {
         s.hover_ticks += 1
-        if s.hover_ticks >= HOVER_TICKS || !(s.popup is .None) { show_spot(mut s, spot) }
+        if s.hover_ticks >= HOVER_TICKS || !(s.popup is .None) { show_app(mut s, i) }
     }
     if !(s.popup is .None) && !s.popup_stays {
         let near = at & OVER_POPUP != 0 || s.hover is .Some(_)
@@ -297,18 +362,198 @@ fn watch_pointer(mut s: State) needs { Native } {
     }
 }
 
-fn show_spot(mut s: State, spot: Spot) needs { Native } {
-    let want: Popup = match spot {
-        .App(i) => if i >= s.apps.len() { .None } else if s.apps[i].tasks.is_empty() { .Tip(i) } else { .Preview(i) }
-        .Tray(key) => .TrayTip(key)
+/// Opens a panel, or closes it if it's open.
+fn open_panel(mut s: State, panel: Panel) needs { Win, Native } {
+    let was = s.panel
+    if was is .None { s.behind = Win.foreground() }
+    hide(mut s)
+    s.hover_done = true
+    if was == panel { go_back(s); return }
+    s.panel = panel
+    s.panel_front = false
+    s.focus_in = 2
+    if panel is .Prompt {
+        s.prompt.talking = false
+        clear_prompt(mut s)
+        Native.apps_refresh(launch_px(s).to_u32())
+        start_job(JOB_LIST, list_args())
+    } else {
+        s.quick = Quick { bright: Native.brightness(-1).to_i64() }
+        Native.status(mut s.status)
+        s.since_wifi = 0
+        take_networks(mut s.quick, networks_text(1))
     }
-    if s.popup == want { return }
-    if want is .TrayTip(key) {
-        s.tip = tray_tip_of(key)
-        s.tip_x = s.hover_x
-        if s.tip.is_empty() { hide(mut s); s.hover_done = true; return }
+}
+
+/// Gives the focus back to the window the panel covered.
+fn go_back(s: State) needs { Win } {
+    if s.panel_hwnd != 0 && s.behind != 0 && Win.foreground() == s.panel_hwnd { let _ = Win.set_foreground(s.behind) }
+}
+
+/// Closes the panel when it loses the focus or something else is clicked, and keeps its networks fresh.
+fn watch_panel(mut s: State, step: i64) needs { Win, Native } {
+    let at = Native.pointer(s.bar_hwnd, s.panel_hwnd)
+    if at & OVER_BAR == 0 { s.hover = .None }
+    let front = Win.foreground()
+    if front == s.panel_hwnd && front != 0 { s.panel_front = true }
+    if at & PRESSED_ESC != 0 { go_back(s); hide(mut s); return }
+    if at & PRESSED_ELSEWHERE != 0 || (s.panel_front && front != 0 && front != s.panel_hwnd && front != s.bar_hwnd) { hide(mut s); return }
+    if !(s.panel is .Quick) { return }
+    if !s.quick.joining.is_empty() {
+        s.quick.ticks += 1
+        if s.quick.ticks > JOIN_TICKS { s.quick.failed = s.quick.joining.clone(); s.quick.joining = "" }
     }
-    show(mut s, want, false)
+    s.since_wifi += step
+    if s.since_wifi < WIFI_MS { return }
+    s.since_wifi = 0
+    take_networks(mut s.quick, networks_text(0))
+}
+
+/// Answers a click on a network: joins it, or opens its row for a password or to disconnect.
+fn press_net(mut s: State, name: str) needs { Win, Native } {
+    let .Some(i) = find_net(s.quick, name) else { return }
+    let n = s.quick.nets[i]
+    let refused = s.quick.failed == name
+    let kind = n.kind
+    if !n.on && kind is .Other && (!n.saved || refused) { hide(mut s); Native.open(std.bytes.of_str("ms-availablenetworks:")); return }
+    if !n.on && n.saved && !refused { join_net(mut s, name, ""); return }
+    s.quick.open = if s.quick.open == name { "" } else { name.clone() }
+    s.quick.password = ""
+    if !n.on && kind is .Key { s.focus_in = 2 }
+}
+
+fn join_net(mut s: State, name: str, password: str) needs { Native } {
+    let e = Native.wifi_join(std.bytes.of_str(name), std.bytes.of_str(password))
+    s.quick.joining = if e == 0 { name.clone() } else { "" }
+    s.quick.failed = if e == 0 { "" } else { name.clone() }
+    s.quick.ticks = 0
+    if e == 0 { s.quick.open = ""; s.quick.password = "" }
+}
+
+/// Empties the box, which brings back the recent sessions.
+fn clear_prompt(mut s: State) {
+    s.prompt.query = ""
+    s.prompt.armed = .None
+    s.prompt.top = 0
+    find_hits(mut s.prompt, s.ask)
+}
+
+fn take_hit(mut s: State, k: u64) needs { Win, Native, std.sys.Env } {
+    if k >= s.prompt.hits.len() { return }
+    let query = s.prompt.query.trim()
+    match s.prompt.hits[k] {
+        .Ask => { ask(mut s); return }
+        .Current => { s.prompt.talking = true; clear_prompt(mut s); return }
+        .Past(i) => { open_session(mut s, s.prompt.past[i].id.clone(), s.prompt.past[i].dir.clone()); return }
+        .Power(p) => {
+            let sure = !(p is .Restart | .ShutDown) || (s.prompt.armed is .Some(a) && a == p)
+            if !sure { s.prompt.armed = .Some(p); s.prompt.at = .Some(k); return }
+            Native.power(match p { .Lock => 0, .Sleep => 1, .Restart => 2, .ShutDown => 3 })
+        }
+        .App(i) => Native.launch(std.bytes.of_str(s.prompt.apps[i].id), std.bytes.of_str(s.prompt.apps[i].exe), 0)
+        .Files => Native.open(std.bytes.of_str("search-ms:query=${url_text(query)}"))
+        .Web => Native.open(std.bytes.of_str("https://www.google.com/search?q=${url_text(query)}"))
+    }
+    hide(mut s)
+}
+
+/// Sends what's typed to OpenCode and shows the answer as it's written.
+fn ask(mut s: State) needs { Native, std.sys.Env } {
+    let text = s.prompt.query.trim()
+    if text.is_empty() { return }
+    let follow_up = s.prompt.talking && !s.ask.id.is_empty()
+    let dir = if follow_up { s.ask.dir.clone() } else if s.prompt.folder.is_empty() { std.sys.Env.var("USERPROFILE") ?? "C:\\" } else { s.prompt.folder.clone() }
+    begin(mut s.ask, text, dir, follow_up)
+    if !s.ask.listening { start_job(JOB_LISTEN, listen_args()) }
+    s.prompt.talking = true
+    clear_prompt(mut s)
+    let _ = follow_ask(mut s)
+}
+
+/// Enter in an answer: replies, or opens the session if nothing is typed.
+fn submit_reply(mut s: State) needs { Win, Native, std.sys.Env } {
+    if !s.prompt.query.trim().is_empty() { ask(mut s) }
+    else if !s.ask.id.is_empty() { open_session(mut s, s.ask.id.clone(), s.ask.dir.clone()) }
+}
+
+fn open_session(mut s: State, id: str, dir: str) needs { Native } {
+    if s.ask.id == id { s.ask.seen = true }
+    Native.open_session(std.bytes.of_str(id), std.bytes.of_str(dir))
+    hide(mut s)
+}
+
+/// Reads what OpenCode has said since the last turn. Returns whether there was anything.
+fn follow_ask(mut s: State) -> bool needs { Native } {
+    if job_of(JOB_LIST) is .Done { take_past(mut s.prompt, s.ask, job_text(JOB_LIST)); Native.job_stop(JOB_LIST) }
+    let live = is_live(s.ask)
+    if live {
+        // How they're doing comes first, or their last lines could be missed.
+        let (send, listen) = (job_of(JOB_SEND), job_of(JOB_LISTEN))
+        let answers = job_text(JOB_SEND)
+        for line in answers.lines() { take_answer(mut s.ask, line) }
+        let events = job_text(JOB_LISTEN)
+        for line in events.lines() { take_event(mut s.ask, line) }
+        if advance(mut s.ask, send, listen) is .Some(args) { start_job(JOB_SEND, args) }
+        // Listening takes memory, so it stops with the answer.
+        if !is_live(s.ask) { s.ask.listening = false; Native.job_stop(JOB_LISTEN) }
+        else if answers.is_empty() && events.is_empty() { return false }
+    }
+    if !is_live(s.ask) && s.panel is .Prompt && s.prompt.talking { s.ask.seen = true }
+    live
+}
+
+/// Lists the tray icons below the arrow at `x`. Apps open their menus next to where it is.
+fn open_tray(mut s: State, x: i64) needs { Native } {
+    let open = s.popup is .TrayList(_)
+    hide(mut s)
+    if open || s.tray.is_empty() { return }
+    name_tray(mut s)
+    let w = scaled(s.prefs, 22)
+    for t in s.tray {
+        Native.tray_place(t.key, ((s.left + x.to_f32() - w / 2.0) * s.scale).to_i32(), (s.top * s.scale).to_i32(), (w * s.scale).to_i32(), (bar_h(s.prefs) * s.scale).to_i32())
+    }
+    show(mut s, .TrayList(x), true)
+}
+
+/// Takes Windows' newest app list, unless the list is being used.
+fn load_launches(mut s: State) needs { Native } {
+    let rev = Native.apps_rev()
+    if rev == s.prompt.rev || (s.panel is .Prompt && !s.prompt.apps.is_empty()) { return }
+    s.prompt.rev = rev
+    let buf = std.Vec.filled<u8>(262144, 0)
+    let n = Native.apps_list(mut buf)
+    s.prompt.apps = parse_launches(text_of(buf, n))
+    find_hits(mut s.prompt, s.ask)
+}
+
+/// Uploads the pictures of the apps found. Returns whether any changed.
+fn refresh_launches(mut s: State, mut w: ui.Window) -> bool needs { Native, ui.WindowHost } {
+    let size = launch_px(s)
+    let chosen = chosen_app(s.prompt)
+    let changed = false
+    for k in 0..s.prompt.hits.len() {
+        let .App(i) = s.prompt.hits[k] else { continue }
+        if s.prefs.creatures && creature_of(s.prompt.apps[i].id, s.prompt.apps[i].exe) is .Some(c) {
+            let want = Face { mood: if chosen is .Some(a) && a == i { .Awake } else { .Asleep }, grey: !s.prefs.color }
+            if s.prompt.apps[i].face is .Some(f) && f == want { continue }
+            s.prompt.apps[i].face = .Some(want)
+            s.prompt.apps[i].icon = w.replace_image(s.prompt.apps[i].icon, draw_creature(c, want, size), size, size)
+            changed = true
+        } else if s.prompt.apps[i].icon.is_none() {
+            let px = std.Vec.filled<u8>(size * size * 4, 0)
+            if Native.apps_icon(std.bytes.of_str(s.prompt.apps[i].id), size.to_u32(), mut px) == 0 { continue }
+            grey(mut px)
+            s.prompt.apps[i].icon = w.replace_image(ui.ImageId.none(), px, size, size)
+            changed = true
+        }
+    }
+    changed
+}
+fn launch_px(s: State) -> u64 { (LAUNCH_ICON * s.scale).to_u64() }
+
+fn show_app(mut s: State, i: u64) {
+    let want: Popup = if i >= s.apps.len() { .None } else if s.apps[i].tasks.is_empty() { .Tip(i) } else { .Preview(i) }
+    if s.popup != want { show(mut s, want, false) }
 }
 
 /// Switches to a window, or minimizes it if it's already in front.
@@ -370,7 +615,6 @@ fn set_prefs(mut s: State, next: Prefs) {
     let grew = old.height != next.height
     if grew || old.creatures != next.creatures { for i in 0..s.apps.len() { s.apps[i].icon_tried = false } }
     if !grew { return }
-    for i in 0..s.tray.len() { s.tray[i].drawn = 0 }
     // No picture has this number, so badges are drawn again.
     for i in 0..s.apps.len() { if s.apps[i].badge_rev != 0 { s.apps[i].badge_drawn = -1 } }
 }
@@ -432,10 +676,23 @@ fn place_thumbs(s: State) needs { Native } {
     }
 }
 
-/// Tells the app whose tray icon the pointer was over that it has left.
-fn leave_tray(s: State) needs { Native } { if s.hover is .Some(.Tray(key)) { Native.tray_hover(key, 0) } }
+/// Uploads the pictures of the tray list. Returns whether any changed.
+fn refresh_tray(mut s: State, mut w: ui.Window) -> bool needs { Native, ui.WindowHost } {
+    let size = (TRAY_ICON * s.scale).to_u64()
+    let changed = false
+    for i in 0..s.tray.len() {
+        if s.tray[i].drawn == s.tray[i].rev { continue }
+        s.tray[i].drawn = s.tray[i].rev
+        let px = std.Vec.filled<u8>(size * size * 4, 0)
+        if Native.tray_icon(s.tray[i].key, size.to_u32(), mut px) == 0 { continue }
+        grey(mut px)
+        s.tray[i].icon = w.replace_image(s.tray[i].icon, px, size, size)
+        changed = true
+    }
+    changed
+}
 
-/// Uploads changed creatures, tray icons and badges, and frees pictures that are no longer drawn.
+/// Uploads changed creatures and badges, and frees pictures that are no longer drawn.
 fn refresh_pictures(mut s: State, mut w: ui.Window) -> bool needs { Native, ui.WindowHost } {
     let changed = false
     let large = (icon_w(s.prefs) * s.scale).to_u64()
@@ -445,16 +702,6 @@ fn refresh_pictures(mut s: State, mut w: ui.Window) -> bool needs { Native, ui.W
         if s.apps[i].face is .Some(f) && f == want { continue }
         s.apps[i].face = .Some(want)
         s.apps[i].icon = w.replace_image(s.apps[i].icon, draw_creature(c, want, large), large, large)
-        changed = true
-    }
-    let size = (tray_icon_w(s.prefs) * s.scale).to_u64()
-    for i in 0..s.tray.len() {
-        if s.tray[i].drawn == s.tray[i].rev { continue }
-        s.tray[i].drawn = s.tray[i].rev
-        let px = std.Vec.filled<u8>(size * size * 4, 0)
-        if Native.tray_icon(s.tray[i].key, size.to_u32(), mut px) == 0 { continue }
-        grey(mut px)
-        s.tray[i].icon = w.replace_image(s.tray[i].icon, px, size, size)
         changed = true
     }
     let small = (badge_w(s.prefs) * s.scale).to_u64()
@@ -476,22 +723,17 @@ fn refresh_pictures(mut s: State, mut w: ui.Window) -> bool needs { Native, ui.W
     changed
 }
 
-fn update(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Win, Native, std.sys.Fs } {
+fn update(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Win, Native, std.sys.Fs, std.sys.Env } {
     match msg {
         .Tick => tick(mut s)
-        .Hover(spot, x) => {
-            leave_tray(s)
-            s.hover = .Some(spot)
-            s.hover_x = x
+        // Windows also reports moves when only the picture under the pointer changed.
+        .Stir => if over_bar(s) != s.blood.from { s.blood.flowing = true }
+        .Hover(i) => {
+            s.hover = .Some(i)
             s.hover_ticks = 0
             s.hover_done = false
-            if spot is .Tray(key) {
-                let left = (s.left + x.to_f32() - tray_cell_w(s.prefs) / 2.0) * s.scale
-                Native.tray_place(key, left.to_i32(), (s.top * s.scale).to_i32(), (tray_cell_w(s.prefs) * s.scale).to_i32(), (bar_h(s.prefs) * s.scale).to_i32())
-                Native.tray_hover(key, 1)
-            }
         }
-        .Unhover(spot) => if s.hover is .Some(h) && h == spot { leave_tray(s); s.hover = .None }
+        .Unhover(i) => if s.hover is .Some(h) && h == i { s.hover = .None }
         .Click(i) => { s.drag = .None; click(mut s, i); scan(mut s) }
         .New(i) => { start(s.apps[i], 0); hide(mut s); s.hover_done = true }
         .Admin(i) => { start(s.apps[i], 1); hide(mut s) }
@@ -504,6 +746,7 @@ fn update(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Win, Native, s
         .CloseAll(i) => { for t in s.apps[i].tasks { close(t.hwnd) }; hide(mut s) }
         .OpenMenu(i) => { show(mut s, .Menu(i), true); s.hover_done = true }
         .OpenBarMenu(x) => show(mut s, .BarMenu(x), true)
+        .OpenWidgetMenu(widget, x) => show(mut s, .WidgetMenu(widget, x), true)
         .OpenPrefs => {
             s.login = Native.login(0) != 0
             show(mut s, .Prefs(if s.popup is .BarMenu(x) { x } else { 0 }), true)
@@ -525,7 +768,39 @@ fn update(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Win, Native, s
             else { set_prefs(mut s, with_toggle(s.prefs, t, !is_on(s.prefs, t))) }
         }
         .ResetPrefs => set_prefs(mut s, Prefs {})
-        .Dismiss => hide(mut s)
+        .OpenTray(x) => open_tray(mut s, x)
+        .Dismiss => { go_back(s); hide(mut s) }
+        .Splash => {
+            go_back(s)
+            hide(mut s)
+            if drips(s) && over_bar(s) is .Some(at) { splash(mut s.blood, at, basin_of(s).k) }
+        }
+        .Still => {}
+        .OpenPanel(p) => open_panel(mut s, p)
+        .FocusField => cmds.focus(if s.panel is .Prompt { prompt_id() } else { password_id() })
+        .ClickPrompt => { open_panel(mut s, .Prompt); s.prompt.talking = s.panel is .Prompt && wants_look(s.ask) }
+        .Query(text) => { s.prompt.query = text.clone(); s.prompt.armed = .None; find_hits(mut s.prompt, s.ask) }
+        .Choose(k) => s.prompt.at = .Some(k)
+        .Step(by) => step_prompt(mut s.prompt, s.ask.lines.len(), by)
+        .Scroll(dy) => if s.prompt.talking { scroll_reply(mut s.prompt, s.ask.lines.len(), dy) }
+        .TakeHit(k) => take_hit(mut s, k)
+        .Submit => if s.prompt.talking { submit_reply(mut s) } else if s.prompt.at is .Some(k) { take_hit(mut s, k) }
+        .AskNow => ask(mut s)
+        .NextFolder => if !s.prompt.talking { next_folder(mut s.prompt) }
+        .OpenTerminal => open_session(mut s, s.ask.id.clone(), s.ask.dir.clone())
+        .StopAsk => if !s.ask.id.is_empty() { s.ask.sending = .Stop; s.ask.unsent = ""; start_job(JOB_SEND, stop_args(s.ask.id)) }
+        .LeaveTalk => { s.prompt.talking = false; clear_prompt(mut s); s.focus_in = 1 }
+        .SetVolume(n) => { s.status.volume = n.to_i32(); s.status.muted = if n == 0 { 1 } else { 0 }; Native.set_volume(n.to_i32()) }
+        .SetBright(n) => { s.quick.bright = n; let _ = Native.brightness(n.to_i32()) }
+        .SetWifi(on) => { Native.wifi_radio(if on { 1 } else { 0 }); s.quick.wifi = if on { .Idle } else { .Off }; s.quick.nets = []; s.quick.open = ""; s.since_wifi = 0 }
+        .PressNet(name) => press_net(mut s, name)
+        .Password(text) => s.quick.password = text.clone()
+        .JoinNet => {
+            let name = s.quick.open.clone()
+            let password = s.quick.password.clone()
+            if find_net(s.quick, name) is .Some(i) && (s.quick.nets[i].kind is .Open || password.len() >= 8) && !s.quick.nets[i].on { join_net(mut s, name, password) }
+        }
+        .LeaveNet => { Native.wifi_leave(); s.quick.open = "" }
         .Pick(h) => { hide(mut s); pick(h, false); scan(mut s) }
         .Close(h) => close(h)
         .Drag(i, slots) => { s.drag = .Some((i, slots)); hide(mut s); s.hover_done = true }
@@ -539,14 +814,22 @@ fn update(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Win, Native, s
         .DragCancel => s.drag = .None
         .Key(vk) => { hide(mut s); Native.win_key(vk) }
         .TrayClick(key, which) => { hide(mut s); s.hover_done = true; Native.tray_click(key, which) }
-        .HiddenIcons => { hide(mut s); Native.hidden_icons() }
         .Volume(d) => { Native.volume(d, 0); Native.status(mut s.status); s.volume_ticks = 24 }
-        .Mute => { Native.volume(0, 1); Native.status(mut s.status); s.volume_ticks = 24 }
+        .Mute => { hide(mut s); Native.volume(0, 1); Native.status(mut s.status); s.volume_ticks = 24 }
         .Open(t) => {
             hide(mut s)
             Native.open(std.bytes.of_str(match t {
                 .TaskManager => "taskmgr.exe"
-                .Settings => "ms-settings:taskbar"
+                .Taskbar => "ms-settings:taskbar"
+                .Networks => "ms-availablenetworks:"
+                .Network => "ms-settings:network"
+                .Mixer => "ms-settings:apps-volume"
+                .Sound => "ms-settings:sound"
+                .Power => "ms-settings:powersleep"
+                .Time => "ms-settings:dateandtime"
+                .Notifications => "ms-settings:notifications"
+                .Bluetooth => "ms-settings:bluetooth"
+                .Location => "ms-settings:privacy-location"
                 .Icons => "${s.dir}\\icons"
             }))
         }
@@ -561,7 +844,7 @@ fn dock(mut s: State) needs { Win } {
 
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env } {
     provide { Win, Native, ui.WindowHost } {
-        if own_window(TITLE) != 0 { return 0 }
+        if Native.guard() != 0 || own_window(TITLE) != 0 { return 0 }
         Native.init()
         let s = State { scale: Win.system_dpi().to_f32() / 96.0 }
         load(mut s)
@@ -586,23 +869,41 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env } {
                         focus: .NoKey, close: .Close
                     } })
                 }
+                if !(s.panel is .None) {
+                    let (x, y, w, h) = panel_frame(s)
+                    sh.window_with(.Panel, PANEL_TITLE, ui.app.WindowSpec { kind: .FloatingPanel {
+                        size: ui.app.Size { w, h }
+                        origin: .Some(ui.app.Point { x, y })
+                        focus: .Activating, close: .Close
+                    } })
+                }
                 sh.every("tick", std.time.millis(if busy(s) { BUSY_MS } else { IDLE_MS }), .Tick)
             },
-            { pane, s, mut v => match pane { .Bar => draw_bar(s, mut v), .Popup => draw_popup(s, mut v) } },
+            { pane, s, mut v => match pane { .Bar => draw_bar(s, mut v), .Popup => draw_popup(s, mut v), .Panel => draw_panel(s, mut v) } },
             { mut s, move msg, mut cmds => update(mut s, msg, mut cmds) }) {
             if s.bar_hwnd == 0 {
                 s.bar_hwnd = own_window(TITLE)
                 if s.bar_hwnd != 0 {
-                    let _ = Native.attach(s.bar_hwnd, r.window_handle(.Bar), 1)
+                    let _ = Native.attach(s.bar_hwnd, r.window_handle(.Bar), KIND_BAR)
                     dock(mut s)
+                    // First, so that apps send their icons here and not to Explorer.
+                    Native.hide_taskbar(if s.prefs.hide_taskbar { 1 } else { 0 })
                     Native.tray_start()
+                    Native.apps_refresh(launch_px(s).to_u32())
                 }
             }
-            if Native.take_flags() & FLAG_REDOCK != 0 {
+            let flags = Native.take_flags()
+            if flags & FLAG_PROMPT != 0 { open_panel(mut s, .Prompt) }
+            if flags & FLAG_REDOCK != 0 {
                 release_edge(s.bar_hwnd)
                 dock(mut s)
             }
             settle(mut s)
+            // Over a fullscreen app the bar is hidden, so the key keeps its usual use there.
+            Native.win_key_mine(if s.prefs.win_key && !s.hidden { 1 } else { 0 })
+            Native.hide_taskbar(if s.prefs.hide_taskbar { 1 } else { 0 })
+            load_launches(mut s)
+            if follow_ask(mut s) { r.invalidate(.Bar); r.invalidate(.Panel) }
             let icon_px = (icon_w(s.prefs) * s.scale).to_u64()
             while next_icon(mut s, icon_px) is .Some(got) {
                 let old = s.apps[got.0].icon
@@ -611,13 +912,45 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env } {
                 s.apps[got.0].icon = id
                 r.invalidate(.Bar)
             }
+            if flow(mut s, r.now_ns()) { r.invalidate(.Bar) }
             let changed = false
             let _ = r.with_window(.Bar) { mut w => changed = refresh_pictures(mut s, mut w) }
             if changed { r.invalidate(.Bar) }
-            if s.popup is .None { s.popup_hwnd = 0 }
+            if s.popup is .TrayList(_) && s.popup_hwnd != 0 {
+                let drawn = false
+                let _ = r.with_window(.Popup) { mut w => drawn = refresh_tray(mut s, mut w) }
+                if drawn { r.invalidate(.Popup) }
+            }
+            if s.popup is .None {
+                // The tray list's pictures closed with it.
+                if s.popup_hwnd != 0 { for i in 0..s.tray.len() { s.tray[i].icon = ui.ImageId.none(); s.tray[i].drawn = 0 } }
+                s.popup_hwnd = 0
+            }
             else if s.popup_hwnd == 0 {
                 s.popup_hwnd = own_window(POPUP_TITLE)
-                if s.popup_hwnd != 0 { let _ = Native.attach(s.popup_hwnd, r.window_handle(.Popup), 0) }
+                if s.popup_hwnd != 0 { let _ = Native.attach(s.popup_hwnd, r.window_handle(.Popup), KIND_POPUP) }
+            }
+            if s.panel is .None {
+                // Its pictures closed with it.
+                if s.panel_hwnd != 0 { for i in 0..s.prompt.apps.len() { s.prompt.apps[i].icon = ui.ImageId.none(); s.prompt.apps[i].face = .None } }
+                s.panel_hwnd = 0
+            } else if s.panel_hwnd == 0 {
+                s.panel_hwnd = own_window(PANEL_TITLE)
+                if s.panel_hwnd != 0 {
+                    let _ = Native.attach(s.panel_hwnd, r.window_handle(.Panel), KIND_PANEL)
+                    if s.panel is .Prompt { round_window(s.panel_hwnd) }
+                    let _ = Win.set_foreground(s.panel_hwnd)
+                }
+            } else {
+                if s.focus_in > 0 {
+                    s.focus_in -= 1
+                    if s.focus_in == 0 { let _ = r.send(mut s, .Panel, .FocusField) { mut s, move msg, mut cmds => update(mut s, msg, mut cmds) } }
+                }
+                if s.panel is .Prompt {
+                    let drawn = false
+                    let _ = r.with_window(.Panel) { mut w => drawn = refresh_launches(mut s, mut w) }
+                    if drawn { r.invalidate(.Panel) }
+                }
             }
             if drawn_rev != s.popup_rev && (s.popup is .None || s.popup_hwnd != 0) {
                 drawn_rev = s.popup_rev
@@ -626,6 +959,8 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env } {
         }
         Native.thumbs_clear()
         if s.bar_hwnd != 0 { release_edge(s.bar_hwnd) }
+        Native.job_stop(JOB_LISTEN)
+        Native.panels_stop()
         Native.tray_stop()
         0
     }

@@ -1,6 +1,6 @@
 # Blood Bar
 
-A flat taskbar for the top of the primary screen, written in Blood, where each app is a small creature. It runs beside the Windows taskbar and doesn't replace or modify it.
+A flat taskbar for the top of the primary screen, written in Blood, where each app is a small creature. The box in the middle opens apps and asks OpenCode. The Windows taskbar is hidden while the bar runs.
 
 | Do this | To |
 | --- | --- |
@@ -9,19 +9,42 @@ A flat taskbar for the top of the primary screen, written in Blood, where each a
 | Middle-click or Shift+click | Open a new window. Middle-click a preview to close that window. |
 | Right-click an app | Pin, unpin, close, run as administrator |
 | Drag an app | Reorder it |
-| Scroll or middle-click the status area | Change the volume, or mute |
-| Click the status area or clock | Open quick settings or notifications |
-| Click or right-click a tray icon | Use it as you would on the Windows taskbar |
-| Click the arrow beside the tray icons | Hide or show them. Right-click it for Windows' own hidden icons. |
+| Click the box or press the Windows key | Open an app, or ask OpenCode something |
+| Click Wi-Fi, volume or battery | Open quick settings |
+| Click the clock | Open Windows' notifications |
+| Right-click Wi-Fi, volume, battery or the clock | Open its settings |
+| Scroll or middle-click Wi-Fi, volume or battery | Change the volume, or mute |
+| Click the arrow | List the tray icons. Click or right-click one as you would on the Windows taskbar. |
+| Click an empty part | Spatter some blood |
 | Right-click an empty part | Bar menu: preferences, custom icons, quit |
 
 Creatures sleep until you use them. The one in use is crimson, blinks and watches the pointer. Others wake when you point at them or when they want attention, and closed apps are dimmed. With animation effects off in Windows, they still sleep and wake but don't move.
 
 A crimson mark is the active app. A dark red button wants attention. A button that fills from the left shows progress, in crimson if it failed. Badges sit on the icon's corner, even if they're turned off in Windows. The bar hides while a fullscreen app is in front.
 
+## The box
+
+Type an app's name, a word in it or its initials, and press Enter to open it. When no app matches, Enter asks OpenCode instead. Ctrl+Enter always asks. The list also searches your files and the web, and typing `lock`, `sleep`, `restart` or `shut down` does that. The last two need a second Enter.
+
+The answer appears under the box as it's written. Type again to reply, or press Enter with nothing typed to continue in the terminal. You can close the box while OpenCode works. The bar then shows what it's doing, and turns dark red when the answer is ready or OpenCode needs you. Permissions and questions are answered in the terminal.
+
+Questions run in the folder of your latest OpenCode session. Tab changes it. With nothing typed, the box lists recent sessions, and choosing one opens it in the terminal. The bar follows one question at a time. Asking another leaves the first one running in OpenCode.
+
+This uses the `opencode` command, so it needs OpenCode 2 and uses its default model and permissions. The bar never reads OpenCode's password.
+
+Shortcuts such as Win+E still belong to Windows, and so does the Windows key while a fullscreen app is in front.
+
+## Quick settings
+
+Quick settings has volume, the built-in screen's brightness and Wi-Fi. Click a network to join it, or the connected one to disconnect. Passwords are shown as you type them. Networks that need more than a password, such as work accounts, open Windows' own list. There's a link to the Windows version.
+
+## The Windows taskbar
+
+The bar hides it but keeps it running, because tray icons, badges and notifications come through it. It returns when the bar quits. A second, tiny `bar.exe` waits in the background to bring it back if the bar is killed. To keep it visible, turn off **Hide the Windows taskbar** in Preferences.
+
 ## Preferences
 
-Right-click an empty part of the bar and choose **Preferences**. Drag anywhere on a slider, or scroll over it. **Size** scales the whole bar together: its height, icons, text, tray icons and badges. **Spacing** is the room between icons. The bar changes as you drag, and other windows move to fit when you let go. The proportions are in `prefs.blood`, where 100% is a bar 38 points high with 30 point icons and 13 point text. The switches cover creatures, their colors and movement, the window title, tray icons and starting at login.
+Right-click an empty part of the bar and choose **Preferences**. Drag anywhere on a slider, or scroll over it. **Size** scales the whole bar together: its height, icons, text and badges. **Spacing** is the room between icons. The bar changes as you drag, and other windows move to fit when you let go. The proportions are in `prefs.blood`, where 100% is a bar 42 points high with 30 point icons and 13 point text. The switches cover creatures, their colors and movement, the window title, the blood that drips from the mouse, the Windows key, the Windows taskbar and starting at login. The blood also stays off when animations are turned off in Windows.
 
 Everything except starting at login is saved in `%LOCALAPPDATA%\BloodBar\settings.txt`.
 
@@ -29,7 +52,7 @@ Everything except starting at login is saved in `%LOCALAPPDATA%\BloodBar\setting
 
 Apps send these to the first window named like the Windows taskbar. The bar keeps a hidden window with that name in front, reads what arrives and passes everything on, so the Windows taskbar keeps working. When the bar starts and quits, it asks apps to send everything again, as Windows does after Explorer restarts. If the bar is killed, tray icons aren't affected, but some apps may not show progress or badges on the Windows taskbar until they or the bar restart.
 
-Badges that Store apps send through Windows notifications don't reach the bar.
+Badges that Store apps send through Windows notifications don't reach the bar, and neither do icons of apps that don't answer when asked again.
 
 ## Creatures and custom icons
 
@@ -55,7 +78,13 @@ This needs Blood 0.0.22 in `%LOCALAPPDATA%\Programs\Blood`, LLVM 23 in `%LOCALAP
 | `icons.blood` | Greyscale conversion |
 | `view.blood` | The bar, previews and menus |
 | `prefs.blood` | Preferences: limits, saving and the panel |
+| `blood.blood` | The blood that follows the mouse: how it moves, and drawing it as small squares |
+| `prompt.blood` | The box and its panel: finding apps, recent sessions and the answer |
+| `ask.blood` | Requests to OpenCode, its events, and laying out the answer |
+| `quick.blood` | The quick settings panel: volume, brightness and Wi-Fi |
 | `win.blood` | Win32 calls and window filtering |
 | `native.c` | What Blood can't reach yet: right and middle clicks, COM (icons, app IDs, volume) and live previews |
+| `opencode.c` | Runs the `opencode` command in the background, and opens sessions in the terminal |
+| `panels.c` | What the two panels need from Windows: the app list, the Windows key, brightness, power and Wi-Fi |
 | `tray.c` | Tray icons, badges and progress from other apps |
 | `bar_tests.blood` | Tests |

@@ -1,0 +1,323 @@
+/// Asking OpenCode something: what's sent, what comes back, and how the answer is laid out.
+///
+/// `opencode api` does the talking, one run per request. Another run listens for events, but only
+/// while there's an answer to wait for.
+namespace bar
+
+/// What the background programs are for.
+const JOB_LIST: u32 = 0
+const JOB_SEND: u32 = 1
+const JOB_LISTEN: u32 = 2
+
+const LINE_H: f32 = 18.0
+/// The width of a letter, for each point of text size.
+const LETTER: f32 = 0.586
+
+/// How a background program is doing. In the order `bar_job_state` counts.
+@derive(Copy, Eq) enum Job { Idle, Running, Done, Failed }
+
+/// Where an answer is. `Waiting` needs the user, for a permission or a question.
+@derive(Copy, Eq) enum Stage { None, Starting, Working, Waiting, Done, Stopped, Failed }
+
+@derive(Copy, Eq) enum Sending { None, Session, Prompt, Stop }
+
+@derive(Copy, Eq) enum Voice { Plain, Strong, Code }
+
+/// A line of the answer, cut to fit.
+struct Line { text: str, voice: Voice = .Plain }
+
+struct Ask {
+    stage: Stage = .None
+    /// The OpenCode session, once it exists.
+    id: str = ""
+    dir: str = ""
+    question: str = ""
+    /// Only what was written since the last tool ran, which ends as the answer.
+    reply: str = ""
+    lines: Vec<Line> = []
+    /// What OpenCode is doing, when it isn't writing.
+    doing: str = ""
+    error: str = ""
+    /// Waits for the session, and for the listener to be connected so that nothing is missed.
+    unsent: str = ""
+    sending: Sending = .None
+    listening: bool = false
+    /// Sessions this one started. Their questions are the user's to answer too.
+    kids: Vec<str> = []
+    /// The last thing a program printed that wasn't an answer, such as an error.
+    said: str = ""
+    /// The answer has been on screen since it was finished.
+    seen: bool = true
+}
+
+/// An earlier session.
+struct Past { id: str, title: str, dir: str }
+
+@derive(std.Json) struct Place { directory: str = "" }
+@derive(std.Json) struct NewSession { location: Place }
+@derive(std.Json) struct NewPrompt { text: str }
+@derive(std.Json) struct SessionInfo { id: str = "", title: str = "", location: Place = Place {} }
+@derive(std.Json) struct OneSession { data: SessionInfo = SessionInfo {} }
+@derive(std.Json) struct SessionList { data: Vec<SessionInfo> = [] }
+/// An error, in an event or in place of an answer.
+@derive(std.Json) struct EventError { message: str = "" }
+@derive(std.Json) struct EventData { sessionID: str = "", delta: str = "", text: str = "", name: str = "", error: EventError = EventError {} }
+@derive(std.Json) struct Event { type: str = "", data: EventData = EventData {} }
+
+fn is_live(a: Ask) -> bool { a.stage is .Starting | .Working | .Waiting }
+
+// ---------------------------------------------------------------- requests, one argument per line
+
+fn list_args() -> str { "api\nsession.list\n--param\nlimit=60\n--param\nparentID=null\n--param\narchived=false" }
+
+fn session_args(dir: str) -> str { "api\nsession.create\n--data\n${std.json.encode(NewSession { location: Place { directory: dir.clone() } })}" }
+
+fn prompt_args(id: str, text: str) -> str { "api\nsession.prompt\n--param\nsessionID=$id\n--data\n${std.json.encode(NewPrompt { text: text.clone() })}" }
+
+fn stop_args(id: str) -> str { "api\nsession.interrupt\n--param\nsessionID=$id" }
+
+/// The types go in the address, because `--param` only keeps the last one of a name.
+fn listen_args() -> str {
+    let out = "api\nget\n/api/event?"
+    for kind in [
+        "session.created", "session.execution.started", "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"
+        "session.text.started", "session.text.delta", "session.text.ended", "session.tool.input.started", "session.retry.scheduled"
+        "permission.asked", "permission.replied", "form.created", "form.replied", "form.cancelled"
+    ] { out.push("types=$kind&") }
+    out[0..out.len() - 1].clone()
+}
+
+// ---------------------------------------------------------------- answers
+
+/// Starts a new question, or a follow-up if there's a session to add it to.
+fn begin(mut a: Ask, text: str, dir: str, follow_up: bool) {
+    let id = if follow_up { a.id.clone() } else { "" }
+    let listening = a.listening && is_live(a)
+    a = Ask { stage: .Starting, id: move id, dir: dir.clone(), question: text.clone(), unsent: text.clone(), listening }
+}
+
+fn finish(mut a: Ask, stage: Stage) {
+    a.stage = stage
+    a.doing = ""
+    a.unsent = ""
+    a.seen = false
+}
+
+fn give_up(mut a: Ask, why: str) {
+    a.error = why.clone()
+    finish(mut a, .Failed)
+}
+
+fn set_reply(mut a: Ask, text: str) {
+    a.reply = text.clone()
+    a.lines = lay_out(a.reply, reply_cols())
+}
+
+/// Keeps an error to show. OpenCode's own message comes first, then the status it came with.
+fn hear(mut a: Ask, line: str) {
+    let why = std.json.decode<EventError>(line) catch { std.json.Bad { .. } => EventError { message: plain_text(line).trim() } }
+    if a.said.is_empty() { a.said = why.message.clone() }
+}
+
+/// Takes one printed line of a request.
+fn take_answer(mut a: Ask, line: str) {
+    if line.trim().is_empty() { return }
+    if a.sending is .Session {
+        let got = std.json.decode<OneSession>(line) catch { std.json.Bad { .. } => OneSession {} }
+        if !got.data.id.is_empty() { a.id = got.data.id.clone(); return }
+    }
+    hear(mut a, line)
+}
+
+/// Takes one line of the event stream.
+fn take_event(mut a: Ask, line: str) {
+    if !line.starts_with("data: ") {
+        if !line.trim().is_empty() && !line.starts_with(":") { hear(mut a, line) }
+        return
+    }
+    // Every session's events arrive here, so skip the rest before reading them.
+    let about_kid = false
+    for kid in a.kids { if line.contains(kid) { about_kid = true } }
+    if !line.contains("server.connected") && !about_kid && (a.id.is_empty() || !line.contains(a.id)) { return }
+    let e = std.json.decode<Event>(line[6..line.len()].trim()) catch { std.json.Bad { .. } => Event {} }
+    if e.type == "server.connected" { a.listening = true; return }
+    if !is_live(a) { return }
+    if e.type == "permission.asked" || e.type == "form.created" { a.stage = .Waiting; return }
+    if e.type == "permission.replied" || e.type == "form.replied" || e.type == "form.cancelled" { a.stage = .Working; return }
+    if e.type == "session.created" { if e.data.sessionID != a.id { a.kids.push(e.data.sessionID.clone()) }; return }
+    if e.data.sessionID != a.id { return }
+    match e.type {
+        "session.execution.started" => a.stage = .Working
+        "session.text.started" => { a.doing = ""; set_reply(mut a, "") }
+        "session.text.delta" => set_reply(mut a, "${a.reply}${e.data.delta}")
+        "session.text.ended" => set_reply(mut a, e.data.text)
+        "session.tool.input.started" => a.doing = tool_label(e.data.name)
+        "session.retry.scheduled" => a.doing = "Trying again"
+        "session.execution.succeeded" => finish(mut a, .Done)
+        "session.execution.interrupted" => finish(mut a, .Stopped)
+        "session.execution.failed" => give_up(mut a, if e.data.error.message.is_empty() { "OpenCode couldn't finish this." } else { e.data.error.message })
+        _ => {}
+    }
+}
+
+/// Moves a question along, given how the two programs are doing. Returns the next request, if any.
+fn advance(mut a: Ask, send: Job, listen: Job) -> Option<str> {
+    if !is_live(a) { return .None }
+    if listen is .Done | .Failed {
+        let started = a.listening
+        a.listening = false
+        give_up(mut a, if started { "Lost touch with OpenCode. The session may still be running." } else { trouble("OpenCode didn't start.", a.said) })
+        return .None
+    }
+    if a.sending is .Session && (send is .Failed || (send is .Done && a.id.is_empty())) { give_up(mut a, trouble("OpenCode couldn't start a session.", a.said)); return .None }
+    if a.sending is .Prompt && send is .Failed { give_up(mut a, trouble("OpenCode didn't take the question.", a.said)); return .None }
+    if send is .Running { return .None }
+    a.sending = .None
+    if a.unsent.is_empty() { return .None }
+    if a.id.is_empty() { a.sending = .Session; return .Some(session_args(a.dir)) }
+    if !a.listening { return .None }
+    let args = prompt_args(a.id, a.unsent)
+    a.unsent = ""
+    a.sending = .Prompt
+    .Some(move args)
+}
+
+fn trouble(what: str, said: str) -> str { if said.is_empty() { what.clone() } else { "$what ${clip(said, 160)}" } }
+
+fn tool_label(name: str) -> str {
+    match name {
+        "read" | "glob" | "grep" | "list" => "Reading files"
+        "edit" | "write" | "patch" => "Editing files"
+        "shell" | "bash" => "Running a command"
+        "webfetch" | "websearch" => "Searching the web"
+        "subagent" | "task" => "Working with a helper"
+        _ => "Using $name"
+    }
+}
+
+/// What OpenCode is up to, for the bar and the panel.
+fn stage_label(a: Ask) -> str {
+    match a.stage {
+        .None => ""
+        .Starting => "Starting"
+        .Working => if !a.doing.is_empty() { a.doing.clone() } else if a.reply.is_empty() { "Thinking" } else { "Writing" }
+        .Waiting => "Needs you"
+        .Done => "Answer ready"
+        .Stopped => "Stopped"
+        .Failed => "Didn't work"
+    }
+}
+
+/// The bar shows this question instead of its hint.
+fn wants_look(a: Ask) -> bool { is_live(a) || !a.seen }
+
+// ---------------------------------------------------------------- earlier sessions
+
+/// Reads the session list, newest first. Tools keep their own sessions in folders under AppData.
+fn parse_past(text: str) -> Vec<Past> {
+    let out: Vec<Past> = []
+    let got = std.json.decode<SessionList>(text) catch { std.json.Bad { .. } => SessionList {} }
+    for it in got.data {
+        if it.id.is_empty() || it.title.is_empty() || it.location.directory.contains("\\AppData\\") { continue }
+        out.push(Past { id: it.id.clone(), title: one_line(it.title), dir: it.location.directory.clone() })
+    }
+    out
+}
+
+/// The folders those sessions ran in, the last used first.
+fn folders_of(past: Vec<Past>) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in past {
+        let known = p.dir.is_empty()
+        for dir in out { if dir == p.dir { known = true } }
+        if !known { out.push(p.dir.clone()) }
+    }
+    out
+}
+
+/// The last part of a path, or all of a short one such as `D:\source`.
+fn folder_label(dir: str) -> str {
+    if dir.len() <= 24 { return dir.clone() }
+    let part = dir.split("\\")
+    clip(part[part.len() - 1], 24)
+}
+
+// ---------------------------------------------------------------- laying out the answer
+
+/// Removes the marks Markdown and terminals use for emphasis and color.
+fn plain_text(text: str) -> str {
+    let out = ""
+    let escaped = false
+    for c in text.chars() {
+        // Color codes run from Esc to the letter m.
+        if c == 0x1b { escaped = true; continue }
+        if escaped { if c == 0x6d { escaped = false }; continue }
+        if c == 0x60 { continue }
+        std.text.push_scalar(mut out, if c == 0x09 { 0x20 } else { c })
+    }
+    std.text.replace(out, "**", "")
+}
+
+fn letters(text: str) -> u64 {
+    let n: u64 = 0
+    for _ in text.chars() { n += 1 }
+    n
+}
+
+/// Cuts text every `cols` letters, for code and for words longer than a line.
+fn chop(text: str, cols: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let part = ""
+    let n: u64 = 0
+    for c in text.chars() {
+        if n == cols { out.push(part.clone()); part = ""; n = 0 }
+        std.text.push_scalar(mut part, if c == 0x09 { 0x20 } else { c })
+        n += 1
+    }
+    if n > 0 || out.is_empty() { out.push(move part) }
+    out
+}
+
+/// Wraps between words. Later lines of a list item line up with its text.
+fn wrap(text: str, cols: u64, voice: Voice, mut out: Vec<Line>) {
+    let body = text.trim()
+    let indent = std.num.min(letters(text) - letters(std.text.trim_start(text)), 8)
+    let hang = indent + if body.starts_with("- ") || body.starts_with("* ") { 2 } else { 0 }
+    let line = std.text.repeat(" ", indent)
+    let n = indent
+    let empty = true
+    for word in body.split(" ") {
+        for piece in chop(word, cols - hang) {
+            let w = letters(piece)
+            if w == 0 { continue }
+            if !empty && n + 1 + w > cols {
+                out.push(Line { text: line.clone(), voice })
+                line = std.text.repeat(" ", hang)
+                n = hang
+                empty = true
+            }
+            if !empty { line.push(" "); n += 1 }
+            line.push(piece)
+            n += w
+            empty = false
+        }
+    }
+    if !empty { out.push(Line { text: move line, voice }) }
+}
+
+/// Lays out an answer in lines of at most `cols` letters, with one empty line between paragraphs.
+fn lay_out(reply: str, cols: u64) -> Vec<Line> {
+    let out: Vec<Line> = []
+    let code = false
+    let gap = false
+    for raw in reply.lines() {
+        let start = raw.trim()
+        if start.starts_with("```") { code = !code; continue }
+        if start.is_empty() { gap = !out.is_empty(); continue }
+        if gap { out.push(Line { text: "" }); gap = false }
+        if code { for part in chop(std.text.trim_end(raw), cols) { out.push(Line { text: part.clone(), voice: .Code }) } }
+        else if start.starts_with("#") { wrap(plain_text(std.text.trim_bytes(start, { b => b == 35 })).trim(), cols, .Strong, mut out) }
+        else { wrap(plain_text(raw), cols, .Plain, mut out) }
+    }
+    out
+}

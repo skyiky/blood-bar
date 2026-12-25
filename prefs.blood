@@ -12,24 +12,30 @@ namespace bar
     /// Keeps a creature awake while its app has a badge.
     unread: bool = false
     title: bool = true
-    tray: bool = true
+    /// Blood drips from the pointer over the bar.
+    drip: bool = true
+    /// The Windows key opens the prompt instead of Windows' Start.
+    win_key: bool = true
+    /// Keeps the Windows taskbar from appearing.
+    hide_taskbar: bool = true
 }
 
 @derive(Copy, Eq) enum Size { Bar, Spacing }
 
-@derive(Copy, Eq) enum Toggle { Creatures, Color, Motion, Unread, Title, Tray, Login }
+@derive(Copy, Eq) enum Toggle { Creatures, Color, Motion, Unread, Title, Drip, WinKey, HideTaskbar, Login }
 
 /// The bar height shown as 100%.
-const FULL_SIZE: i64 = 38
-const MAX_HEIGHT: i64 = 56
+const FULL_SIZE: i64 = 42
+const MIN_HEIGHT: i64 = 26
+const MAX_HEIGHT: i64 = 62
 const PREFS_W: f32 = 320.0
-/// Space the button needs around its icon for the marks below it.
-const ICON_MARGIN: i64 = 8
+/// Space the button needs around its icon, for the marks below it and the line that ends the bar.
+const ICON_MARGIN: i64 = 10
 
 /// Smallest, largest and step. Steps of 2 keep pictures on whole pixels at 150% scaling.
 fn limits(size: Size) -> (i64, i64, i64) {
     match size {
-        .Bar => (24, MAX_HEIGHT, 2)
+        .Bar => (MIN_HEIGHT, MAX_HEIGHT, 2)
         .Spacing => (0, 40, 2)
     }
 }
@@ -67,7 +73,9 @@ fn is_on(p: Prefs, t: Toggle) -> bool {
         .Motion => p.motion
         .Unread => p.unread
         .Title => p.title
-        .Tray => p.tray
+        .Drip => p.drip
+        .WinKey => p.win_key
+        .HideTaskbar => p.hide_taskbar
         .Login => false
     }
 }
@@ -79,7 +87,9 @@ fn with_toggle(p: Prefs, t: Toggle, on: bool) -> Prefs {
         .Motion => Prefs { motion: on, ..p }
         .Unread => Prefs { unread: on, ..p }
         .Title => Prefs { title: on, ..p }
-        .Tray => Prefs { tray: on, ..p }
+        .Drip => Prefs { drip: on, ..p }
+        .WinKey => Prefs { win_key: on, ..p }
+        .HideTaskbar => Prefs { hide_taskbar: on, ..p }
         .Login => p
     }
 }
@@ -88,15 +98,13 @@ fn with_toggle(p: Prefs, t: Toggle, on: bool) -> Prefs {
 fn scaled(p: Prefs, full: i64) -> f32 { ((full * p.height + FULL_SIZE) / (FULL_SIZE * 2) * 2).to_f32() }
 
 fn bar_h(p: Prefs) -> f32 { p.height.to_f32() }
-fn icon_w(p: Prefs) -> f32 { std.num.min(p.height * 15 / 19 / 2 * 2, p.height - ICON_MARGIN).to_f32() }
+fn icon_w(p: Prefs) -> f32 { std.num.min(p.height * 5 / 7 / 2 * 2, p.height - ICON_MARGIN).to_f32() }
 fn cell_w(p: Prefs) -> f32 { icon_w(p) + scaled(p, p.spacing) }
-/// Start, Search and Task View, a little smaller than the app icons.
+/// Task View, a little smaller than the app icons.
 fn mark_w(p: Prefs) -> f32 { std.f32.round(icon_w(p) * 7.0 / 18.0) * 2.0 }
-/// Where the first app button starts: after those three and a gap.
-fn apps_x(p: Prefs) -> f32 { cell_w(p) * 3.0 + scaled(p, 10) }
+/// Where the first app button starts: after Task View and a gap.
+fn apps_x(p: Prefs) -> f32 { cell_w(p) + scaled(p, 10) }
 fn text_pt(p: Prefs) -> f32 { std.num.max(10, (p.height * 13 + FULL_SIZE / 2) / FULL_SIZE).to_f32() }
-fn tray_icon_w(p: Prefs) -> f32 { std.f32.floor((text_pt(p) + 5.0) / 2.0) * 2.0 }
-fn tray_cell_w(p: Prefs) -> f32 { tray_icon_w(p) + scaled(p, 10) }
 fn badge_w(p: Prefs) -> f32 { std.f32.max(10.0, scaled(p, 12)) }
 
 fn size_key(size: Size) -> str { match size { .Bar => "height", .Spacing => "spacing" } }
@@ -107,13 +115,15 @@ fn toggle_key(t: Toggle) -> str {
         .Motion => "motion"
         .Unread => "unread"
         .Title => "title"
-        .Tray => "tray"
+        .Drip => "drip"
+        .WinKey => "winkey"
+        .HideTaskbar => "hidetaskbar"
         .Login => "login"
     }
 }
 
 fn all_sizes() -> Vec<Size> { [.Bar, .Spacing] }
-fn saved_toggles() -> Vec<Toggle> { [.Creatures, .Color, .Motion, .Unread, .Title, .Tray] }
+fn saved_toggles() -> Vec<Toggle> { [.Creatures, .Color, .Motion, .Unread, .Title, .Drip, .WinKey, .HideTaskbar] }
 
 /// One "name=value" line each.
 fn prefs_text(p: Prefs) -> str {
@@ -151,7 +161,9 @@ fn pref_rows() -> Vec<PrefRow> {
         .Switch { toggle: .Motion, label: "Blink and watch the mouse", gap: false }
         .Switch { toggle: .Unread, label: "Stay awake for unread badges", gap: false }
         .Switch { toggle: .Title, label: "Show the window title", gap: true }
-        .Switch { toggle: .Tray, label: "Show tray icons", gap: false }
+        .Switch { toggle: .Drip, label: "Drip blood from the mouse", gap: false }
+        .Switch { toggle: .WinKey, label: "Windows key opens the prompt", gap: false }
+        .Switch { toggle: .HideTaskbar, label: "Hide the Windows taskbar", gap: false }
         .Switch { toggle: .Login, label: "Start at login", gap: false }
         .Reset
     ]
@@ -165,27 +177,30 @@ fn prefs_height() -> f32 {
     h
 }
 
-/// The whole row is the slider: press anywhere on it and drag.
-fn draw_slider(p: Prefs, size: Size, label: str, i: u64, mut v: ui.View<Msg>) {
-    let now = size_of(p, size)
+/// A slider's bar, with its name and value written on it, in a panel `panel_w` wide.
+fn draw_track(label: str, value_text: str, ratio: f32, panel_w: f32, mut v: ui.View<Msg>) {
     let track = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x18181b, 1.0)), hover_bg: .Some(ui.Color.from_rgb(0x202024, 1.0)), corners: .Sharp })
     let fill = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x561220, 1.0)), corners: .Sharp })
     let edge = v.style(ui.Style { bg: .Some(ink()), corners: .Sharp })
     let text = v.style(ui.Style { color: .Some(paper()), font: mono() })
     let value = v.style(ui.Style { color: .Some(white()), font: mono() })
-    v.col_ix(i, ui.Box { h: .Fixed(ROW_H), justify: .Center }) { mut v =>
-        v.stack("track", ui.Box { h: .Fixed(ROW_H - 4.0), style: track }) { mut v =>
-            v.row("level", ui.Box { h: .Fill }) { mut v =>
-                v.rect("fill", ui.Box { w: .Fixed((PREFS_W - POPUP_PAD * 2.0 - 2.0) * ratio_of(p, size)), h: .Fill, style: fill })
-                v.rect("edge", ui.Box { w: .Fixed(2.0), h: .Fill, style: edge })
-            }
-            v.row("words", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
-                v.text("label", label, text)
-                v.space()
-                v.text("value", size_label(p, size), value)
-            }
+    v.stack("track", ui.Box { h: .Fixed(ROW_H - 4.0), style: track }) { mut v =>
+        v.row("level", ui.Box { h: .Fill }) { mut v =>
+            v.rect("fill", ui.Box { w: .Fixed((panel_w - POPUP_PAD * 2.0 - 2.0) * ratio), h: .Fill, style: fill })
+            v.rect("edge", ui.Box { w: .Fixed(2.0), h: .Fill, style: edge })
+        }
+        v.row("words", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+            v.text("label", label, text)
+            v.space()
+            v.text("value", value_text, value)
         }
     }
+}
+
+/// The whole row is the slider: press anywhere on it and drag.
+fn draw_slider(p: Prefs, size: Size, label: str, i: u64, mut v: ui.View<Msg>) {
+    let now = size_of(p, size)
+    v.col_ix(i, ui.Box { h: .Fixed(ROW_H), justify: .Center }) { mut v => draw_track(label, size_label(p, size), ratio_of(p, size), PREFS_W, mut v) }
     v.on_drag { ev =>
         match ev.kind {
             .Start | .Move => {
@@ -199,19 +214,23 @@ fn draw_slider(p: Prefs, size: Size, label: str, i: u64, mut v: ui.View<Msg>) {
     v.on_input { move e => if e.kind is .Wheel { dy, .. } && dy != 0.0 { .Send(.Nudge(size, if dy < 0.0 { 1 } else { -1 })) } else { .Pass } }
 }
 
-fn draw_switch(s: State, t: Toggle, label: str, i: u64, mut v: ui.View<Msg>) {
-    let on = if t == .Login { s.login } else { is_on(s.prefs, t) }
-    // These three only change creatures.
-    let idle = !s.prefs.creatures && (t is .Color | .Motion | .Unread)
+/// A row that turns something on and off. `idle` means it can't be used now.
+fn draw_check(label: str, on: bool, idle: bool, key: str, mut v: ui.View<Msg>) {
     let row = v.style(ui.Style { hover_bg: if idle { .None } else { .Some(ui.Color.from_rgb(0x1c1c20, 1.0)) }, corners: .Sharp })
     let text = v.style(ui.Style { color: .Some(if idle { ui.Color.from_rgb(0x5a5a60, 1.0) } else { ui.Color.from_rgb(0xc8c8cc, 1.0) }), font: mono() })
     let edge = if idle { ui.Color.from_rgb(0x2c2c30, 1.0) } else if on { ink() } else { ui.Color.from_rgb(0x5a5a60, 1.0) }
     let mark = v.style(ui.Style { bg: if on && !idle { .Some(ink()) } else { .None }, border: .Some(edge), border_w: 1.0, corners: .Sharp })
-    v.row_ix(i, ui.Box { h: .Fixed(ROW_H), align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: row }) { mut v =>
+    v.row(key, ui.Box { h: .Fixed(ROW_H), align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: row }) { mut v =>
         v.text("label", label, text)
         v.space()
         v.rect("on", ui.Box { w: .Fixed(10.0), h: .Fixed(10.0), style: mark })
     }
+}
+
+fn draw_switch(s: State, t: Toggle, label: str, mut v: ui.View<Msg>) {
+    // These three only change creatures.
+    let idle = !s.prefs.creatures && (t is .Color | .Motion | .Unread)
+    draw_check(label, if t == .Login { s.login } else { is_on(s.prefs, t) }, idle, toggle_key(t), mut v)
     if !idle { v.on_click(.Flip(t)) }
 }
 
@@ -224,7 +243,7 @@ fn draw_prefs(s: State, mut v: ui.View<Msg>) {
         }
         match rows[i] {
             .Slider { size, label } => draw_slider(s.prefs, size, label, i, mut v)
-            .Switch { toggle, label, .. } => draw_switch(s, toggle, label, i, mut v)
+            .Switch { toggle, label, .. } => draw_switch(s, toggle, label, mut v)
             .Reset => {
                 let row = v.style(ui.Style { hover_bg: .Some(ui.Color.from_rgb(0x1c1c20, 1.0)), corners: .Sharp })
                 let text = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0xc8c8cc, 1.0)), font: mono() })

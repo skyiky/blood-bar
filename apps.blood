@@ -26,7 +26,7 @@ struct App {
 }
 
 /// Another app's icon from the notification area. `drawn` is the picture number uploaded.
-struct TrayIcon { key: u64, rev: u64, drawn: u64 = 0, icon: ui.ImageId = ui.ImageId.none() }
+struct TrayIcon { key: u64, rev: u64, drawn: u64 = 0, name: str = "", icon: ui.ImageId = ui.ImageId.none() }
 
 /// An open window and the app it belongs to.
 struct Found { hwnd: u64, title: str, id: str, exe: str }
@@ -69,7 +69,7 @@ fn sync_tray(mut tray: Vec<TrayIcon>, pairs: Vec<u64>, count: u64) -> Vec<ui.Ima
     let unused: Vec<ui.ImageId> = []
     for i in 0..count {
         let t = TrayIcon { key: pairs[i * 2], rev: pairs[i * 2 + 1] }
-        for old in tray { if old.key == t.key { t.drawn = old.drawn; t.icon = old.icon } }
+        for old in tray { if old.key == t.key { t.drawn = old.drawn; t.icon = old.icon; t.name = old.name.clone() } }
         next.push(move t)
     }
     for old in tray { if !has_key(next, old.key) { unused.push(old.icon) } }

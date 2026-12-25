@@ -7,6 +7,8 @@
 // The message formats are undocumented but have been stable since Windows 7.
 #include "native.h"
 #include <shellapi.h>
+#include <shlwapi.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -15,6 +17,8 @@
 #define MAX_ICONS 64
 #define MAX_BUTTONS 128
 #define TICK_MS 100
+#define MAX_ASKS 16
+#define GUARD_ARG L" --guard "
 
 // Sent to the window named by BAND_PROP.
 #define BAND_PROGRESS_VALUE (WM_USER + 64)
@@ -24,6 +28,7 @@
 #define TRAY_ASYNC (WM_USER + 372)
 
 // WM_COPYDATA kinds sent to the taskbar.
+#define COPY_EDGE 0
 #define COPY_ICON 1
 #define COPY_WHERE 3
 
@@ -41,6 +46,16 @@ typedef struct {
 
 typedef struct { uint32_t magic, op, size, pad, hwnd, uid; GUID guid; } WhereMessage;
 
+// An APPBARDATA, then the request and the shared memory that takes the answer.
+typedef struct {
+    uint32_t size, hwnd, callback, edge;
+    RECT rc;
+    int64_t param;
+    uint32_t op, pad;
+    uint64_t memory;
+    uint32_t pid, pad2;
+} EdgeMessage;
+
 typedef struct {
     uint64_t key;
     HWND hwnd;
@@ -49,7 +64,7 @@ typedef struct {
     bool has_guid, hidden, show_tip;
     wchar_t tip[128], exe[64];
     Pixels px;
-    RECT at; // where the bar last drew it
+    RECT at; // where the bar says it is
 } Icon;
 
 typedef struct { HWND hwnd; uint32_t state, value, rev; Pixels badge; } Button;
@@ -65,7 +80,11 @@ static uint32_t g_next;
 static HWND g_front, g_band, g_real;
 static HANDLE g_thread;
 static UINT g_created, g_button_created;
-static ULONGLONG g_announce_at;
+static ULONGLONG g_announce_at, g_told_at;
+static HWINEVENTHOOK g_watch;
+static struct { HWND hwnd; ULONGLONG at; int left; } g_asks[MAX_ASKS]; // apps to ask for their icon again
+static RECT g_bar; // where the bar is on screen
+static volatile LONG g_hide; // keep the Windows taskbar hidden
 static volatile bool g_aside; // the front window is letting the bar talk to Explorer
 
 static HWND to_hwnd(uint32_t h) { return (HWND)(LONG_PTR)(int32_t)h; }
@@ -117,8 +136,27 @@ static int insert_icon(Icon t) {
     return i;
 }
 
+// Told that the taskbar is new, some apps remove their icon and add it again. If only the first half
+// arrived, the other half went to Explorer, so they're asked once more.
+static void expect_icon(HWND hwnd, uint32_t op) {
+    int free_slot = -1;
+    for (int i = 0; i < MAX_ASKS; i++) {
+        if (g_asks[i].hwnd == hwnd) {
+            if (op == NIM_DELETE) g_asks[i].at = GetTickCount64() + 700; else g_asks[i].hwnd = NULL;
+            return;
+        }
+        if (!g_asks[i].hwnd) free_slot = i;
+    }
+    // Later on, an app that removes its icon means it.
+    if (op != NIM_DELETE || free_slot < 0 || GetTickCount64() - g_told_at > 10000) return;
+    g_asks[free_slot].hwnd = hwnd;
+    g_asks[free_slot].at = GetTickCount64() + 700;
+    g_asks[free_slot].left = 4;
+}
+
 static void on_icon(const IconMessage *m, bool accepted) {
     HWND hwnd = to_hwnd(m->hwnd);
+    if (hwnd && accepted) expect_icon(hwnd, m->op);
     const GUID *guid = m->flags & NIF_GUID ? &m->guid : NULL;
     if (guid && built_in(guid)) return;
     wchar_t path[TEXT_CAP] = L"";
@@ -146,6 +184,8 @@ static void on_icon(const IconMessage *m, bool accepted) {
         Icon *t = &g_icons[i];
         if (hwnd) { t->hwnd = hwnd; t->uid = m->uid; }
         if (guid) { t->guid = *guid; t->has_guid = true; }
+        // Some apps say which message format they use only here, and ignore clicks in the other one.
+        if (m->version == 3 || m->version == 4) t->version = m->version;
         if (m->flags & NIF_MESSAGE) t->callback = m->callback;
         if (m->flags & NIF_TIP) { wcsncpy_s(t->tip, 128, m->tip, _TRUNCATE); t->show_tip = m->flags & NIF_SHOWTIP; }
         if (m->flags & NIF_STATE && m->state_mask & NIS_HIDDEN) t->hidden = m->state & NIS_HIDDEN;
@@ -169,8 +209,20 @@ static bool on_where(const WhereMessage *m, LRESULT *r) {
     return known;
 }
 
-// ---------------------------------------------------------------- badges and progress
+// Apps also ask where the taskbar is, and whether it hides itself, to keep their panel off it.
+static bool on_edge(const EdgeMessage *m, LRESULT *r) {
+    *r = m->op == ABM_GETSTATE ? 0 : TRUE;
+    if (m->op == ABM_GETSTATE) return true;
+    if (m->op != ABM_GETTASKBARPOS) return false;
+    EdgeMessage *out = SHLockShared((HANDLE)(uintptr_t)m->memory, m->pid);
+    if (!out) return false;
+    out->edge = ABE_TOP;
+    out->rc = g_bar;
+    SHUnlockShared(out);
+    return true;
+}
 
+// ---------------------------------------------------------------- badges and progress
 static Button *button(HWND h) {
     for (int i = 0; i < g_button_n; i++) if (g_buttons[i].hwnd == h) return &g_buttons[i];
     if (g_button_n == MAX_BUTTONS) return NULL;
@@ -233,18 +285,49 @@ static BOOL CALLBACK announce_to(HWND h, LPARAM l) {
 
 // Explorer sends these two after it restarts. Apps answer by looking the taskbar up again and
 // resending their icons and badges. Windows looks it up only once per app otherwise.
-static void announce(void) { EnumWindows(announce_to, 0); }
+static void announce(void) {
+    g_told_at = GetTickCount64();
+    EnumWindows(announce_to, 0);
+}
+
+static void keep_front(void) {
+    const UINT keep = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+    if (g_aside) return;
+    // Behind everything as well as hidden, so it can't get in front of this window.
+    if (g_hide && g_real && IsWindowVisible(g_real)) SetWindowPos(g_real, HWND_BOTTOM, 0, 0, 0, 0, keep | SWP_HIDEWINDOW | SWP_ASYNCWINDOWPOS);
+    if (FindWindowW(TRAY_CLASS, NULL) != g_front) SetWindowPos(g_front, HWND_TOPMOST, 0, 0, 0, 0, keep);
+}
+
+// Explorer showed or raised one of its windows. Waiting for the next tick would let its taskbar flash,
+// and miss what apps send in the meantime.
+static void CALLBACK on_explorer(HWINEVENTHOOK hook, DWORD event, HWND h, LONG object, LONG child, DWORD thread, DWORD time) {
+    (void)hook, (void)h, (void)child, (void)thread, (void)time;
+    if (event != EVENT_OBJECT_HIDE && object == OBJID_WINDOW) keep_front();
+}
+
+static void watch_explorer(void) {
+    DWORD pid = 0;
+    if (g_watch) UnhookWinEvent(g_watch);
+    g_watch = NULL;
+    if (g_real) GetWindowThreadProcessId(g_real, &pid);
+    if (pid) g_watch = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_REORDER, NULL, on_explorer, pid, 0, WINEVENT_OUTOFCONTEXT);
+}
 
 static void on_tick(void) {
     static int n;
-    if (!g_aside && FindWindowW(TRAY_CLASS, NULL) != g_front)
-        SetWindowPos(g_front, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    keep_front();
+    for (int i = 0; i < MAX_ASKS; i++) if (g_asks[i].hwnd && GetTickCount64() >= g_asks[i].at) {
+        if (g_asks[i].left-- <= 0 || !IsWindow(g_asks[i].hwnd)) { g_asks[i].hwnd = NULL; continue; }
+        g_asks[i].at = GetTickCount64() + 2000;
+        PostMessageW(g_asks[i].hwnd, g_created, 0, 0);
+    }
     if (g_announce_at && GetTickCount64() >= g_announce_at) { g_announce_at = 0; announce(); }
     if (++n % 10) return;
     HWND real = find_real();
     if (real && real != g_real) {
         // Explorer restarted. Its own announcement can reach apps while its window is in front.
         g_real = real;
+        watch_explorer();
         g_announce_at = GetTickCount64() + 2000;
     }
     AcquireSRWLockExclusive(&g_lock);
@@ -263,6 +346,7 @@ static LRESULT CALLBACK front_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (m == WM_COPYDATA && l) {
         const COPYDATASTRUCT *c = (const COPYDATASTRUCT *)l;
         LRESULT r = 0;
+        if (c->dwData == COPY_EDGE && c->cbData >= sizeof(EdgeMessage) && on_edge(c->lpData, &r)) return r;
         if (c->dwData == COPY_WHERE && c->cbData >= sizeof(WhereMessage) && on_where(c->lpData, &r)) return r;
         r = pass_on(g_real, m, w, l);
         if (c->dwData == COPY_ICON && c->cbData >= sizeof(IconMessage)) {
@@ -294,20 +378,64 @@ static DWORD WINAPI tray_thread(void *arg) {
     g_button_created = RegisterWindowMessageW(L"TaskbarButtonCreated");
     g_real = find_real();
     g_band = CreateWindowExW(0, band.lpszClassName, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, self, NULL);
-    g_front = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, TRAY_CLASS, L"", WS_POPUP, 0, 0, 1, 1, NULL, NULL, self, NULL);
+    // Some apps measure the taskbar's window to place their menu.
+    g_front = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, TRAY_CLASS, L"", WS_POPUP, g_bar.left, g_bar.top,
+                              g_bar.right - g_bar.left, g_bar.bottom - g_bar.top, NULL, NULL, self, NULL);
     if (!g_front || !g_band) return 1;
     ChangeWindowMessageFilterEx(g_front, WM_COPYDATA, MSGFLT_ALLOW, NULL);
     for (UINT m = WM_USER + 50; m < WM_USER + 90; m++) ChangeWindowMessageFilterEx(g_band, m, MSGFLT_ALLOW, NULL);
     SetPropW(g_front, BAND_PROP, g_band);
     SetWindowPos(g_front, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     SetTimer(g_front, 1, TICK_MS, NULL);
+    watch_explorer();
+    keep_front();
     announce();
+    // Explorer's taskbar can still get in front for a moment and take some of the answers.
+    g_announce_at = GetTickCount64() + 2000;
     MSG m;
     while (GetMessageW(&m, NULL, 0, 0) > 0) DispatchMessageW(&m);
+    if (g_watch) UnhookWinEvent(g_watch);
     DestroyWindow(g_band);
     // Points apps back at Explorer's taskbar.
     announce();
     return 0;
+}
+
+// ---------------------------------------------------------------- the Windows taskbar
+
+static void show_taskbar(void) {
+    HWND real = find_real();
+    if (real && !IsWindowVisible(real)) SetWindowPos(real, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+}
+
+// Nothing else would bring the taskbar back if the bar were killed, so a second copy of this program
+// waits for the first to end. Returns 1 in that copy, when it's done.
+uint32_t bar_guard(void) {
+    const wchar_t *arg = wcsstr(GetCommandLineW(), GUARD_ARG);
+    if (!arg) return 0;
+    HANDLE bar = OpenProcess(SYNCHRONIZE, FALSE, wcstoul(arg + wcslen(GUARD_ARG), NULL, 10));
+    if (bar) WaitForSingleObject(bar, INFINITE);
+    show_taskbar();
+    return 1;
+}
+
+static void start_guard(void) {
+    static bool started;
+    wchar_t exe[TEXT_CAP], cmd[TEXT_CAP + 32];
+    if (started) return;
+    started = true;
+    GetModuleFileNameW(NULL, exe, TEXT_CAP);
+    swprintf_s(cmd, TEXT_CAP + 32, L"\"%s\"" GUARD_ARG L"%lu", exe, GetCurrentProcessId());
+    STARTUPINFOW si = {.cb = sizeof si};
+    PROCESS_INFORMATION pi;
+    if (!CreateProcessW(exe, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) return;
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+}
+
+void bar_hide_taskbar(uint32_t on) {
+    if (InterlockedExchange(&g_hide, (LONG)on) == (LONG)on) return;
+    if (on) start_guard(); else show_taskbar();
 }
 
 // ---------------------------------------------------------------- called from Blood
@@ -319,16 +447,18 @@ void bar_tray_stop(void) {
     if (!g_thread) return;
     if (g_front) PostMessageW(g_front, WM_CLOSE, 0, 0);
     WaitForSingleObject(g_thread, 3000);
+    bar_hide_taskbar(0);
 }
 
 // Reserves screen space. Explorer ignores these requests when they come from this process through the
 // front window, so it steps behind Explorer's for a moment.
 uint64_t bar_app_bar(uint32_t msg, APPBARDATA *data) {
-    const UINT keep = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
     g_aside = true;
-    if (g_front) SetWindowPos(g_front, HWND_BOTTOM, 0, 0, 0, 0, keep);
+    if (g_front) SetWindowPos(g_front, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     uint64_t r = SHAppBarMessage(msg, data);
-    if (g_front) SetWindowPos(g_front, HWND_TOPMOST, 0, 0, 0, 0, keep);
+    if (msg == ABM_SETPOS) g_bar = data->rc;
+    if (g_front)
+        SetWindowPos(g_front, HWND_TOPMOST, g_bar.left, g_bar.top, g_bar.right - g_bar.left, g_bar.bottom - g_bar.top, SWP_NOACTIVATE);
     g_aside = false;
     return r;
 }
@@ -361,6 +491,11 @@ uint64_t bar_tray_tip(uint64_t key, uint8_t *out, size_t cap) {
     return get_icon(key, &t) && (t.version < 4 || t.show_tip) ? narrow(t.tip, out, cap) : 0;
 }
 
+uint64_t bar_tray_window(uint64_t key) {
+    Icon t;
+    return get_icon(key, &t) ? (uint64_t)t.hwnd : 0;
+}
+
 uint32_t bar_tray_icon(uint64_t key, uint32_t size, uint8_t *out, size_t cap) {
     bool ok = false;
     AcquireSRWLockExclusive(&g_lock);
@@ -384,14 +519,6 @@ static void tell(const Icon *t, UINT m) {
     if (!t->callback) return;
     if (t->version >= 4) SendNotifyMessageW(t->hwnd, t->callback, MAKEWPARAM(p.x, p.y), MAKELPARAM(m, t->uid));
     else SendNotifyMessageW(t->hwnd, t->callback, t->uid, m);
-}
-
-// Some apps refresh their tooltip, or open their own, when the pointer arrives.
-void bar_tray_hover(uint64_t key, uint32_t over) {
-    Icon t;
-    if (!get_icon(key, &t)) return;
-    if (over) tell(&t, WM_MOUSEMOVE);
-    if (t.version >= 4 && !t.show_tip) tell(&t, over ? NIN_POPUPOPEN : NIN_POPUPCLOSE);
 }
 
 // Button 0 is left, 1 right, 2 middle.

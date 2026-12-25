@@ -12,7 +12,8 @@ const CARD_TITLE_H: f32 = 28.0
 const POPUP_PAD: f32 = 6.0
 const ROW_H: f32 = 28.0
 const MENU_W: f32 = 264.0
-const TIP_MAX: u64 = 110
+const TRAY_W: f32 = 320.0
+const TRAY_ICON: f32 = 16.0
 
 /// A menu row.
 struct Item { label: str, msg: Msg, gap: bool = false }
@@ -30,7 +31,7 @@ fn bar_menu() -> Vec<Item> {
     [
         Item { label: "Show desktop", msg: .Key(KEY_D) },
         Item { label: "Task Manager", msg: .Open(.TaskManager) },
-        Item { label: "Windows taskbar settings", msg: .Open(.Settings) },
+        Item { label: "Windows taskbar settings", msg: .Open(.Taskbar) },
         Item { label: "Preferences", msg: .OpenPrefs, gap: true },
         Item { label: "Open custom icons folder", msg: .Open(.Icons) },
         Item { label: "Reload icons", msg: .Reload },
@@ -38,10 +39,30 @@ fn bar_menu() -> Vec<Item> {
     ]
 }
 
+fn widget_menu(widget: Widget, st: Status) -> Vec<Item> {
+    match widget {
+        .Network => [
+            Item { label: "Show available networks", msg: .Open(.Networks) },
+            Item { label: "Network settings", msg: .Open(.Network) },
+        ]
+        .Volume => [
+            Item { label: if st.muted != 0 { "Unmute" } else { "Mute" }, msg: .Mute },
+            Item { label: "Volume mixer", msg: .Open(.Mixer), gap: true },
+            Item { label: "Sound settings", msg: .Open(.Sound) },
+        ]
+        .Battery => [Item { label: "Power and battery settings", msg: .Open(.Power) }]
+        .Clock => [
+            Item { label: "Date and time settings", msg: .Open(.Time) },
+            Item { label: "Notification settings", msg: .Open(.Notifications) },
+        ]
+    }
+}
+
 fn menu_items(s: State) -> Vec<Item> {
     match s.popup {
         .Menu(i) => app_menu(s.apps[i], i)
         .BarMenu(_) => bar_menu()
+        .WidgetMenu(widget, _) => widget_menu(widget, s.status)
         _ => []
     }
 }
@@ -62,9 +83,9 @@ fn popup_frame(s: State) -> (f32, f32, f32) {
             (cell_center(s, i), n * (CARD_W + POPUP_PAD) + POPUP_PAD, CARD_H + POPUP_PAD * 2.0)
         }
         .Menu(i) => (cell_center(s, i), MENU_W, menu_height(menu_items(s)))
-        .BarMenu(x) => (s.left + x.to_f32(), MENU_W, menu_height(menu_items(s)))
+        .BarMenu(x) | .WidgetMenu(_, x) => (s.left + x.to_f32(), MENU_W, menu_height(menu_items(s)))
         .Prefs(x) => (s.left + x.to_f32(), PREFS_W, prefs_height())
-        .TrayTip(_) => (s.left + s.tip_x.to_f32(), clip(s.tip, TIP_MAX).len().to_f32() * 7.0 + 28.0, 30.0)
+        .TrayList(x) => (s.left + x.to_f32(), TRAY_W, POPUP_PAD * 2.0 + ROW_H * s.tray.len().to_f32())
     }
     let max_w = std.num.min(w, s.width - 8.0)
     let x = std.num.clamp(center - max_w / 2.0, s.left + 4.0, s.left + s.width - max_w - 4.0)
@@ -74,6 +95,28 @@ fn popup_frame(s: State) -> (f32, f32, f32) {
 /// The popup's top edge. Preferences stay clear of the tallest bar, so their buttons don't move
 /// away from the pointer while the height changes.
 fn popup_top(s: State) -> f32 { s.top + if s.popup is .Prefs(_) { MAX_HEIGHT.to_f32() } else { bar_h(s.prefs) } + 4.0 }
+
+/// The panel's left and top edge, width and height. The prompt opens over its box, quick settings
+/// below the bar at the right.
+fn panel_frame(s: State) -> (f32, f32, f32, f32) {
+    if s.panel is .Quick { return (s.left + s.width - QUICK_W - 4.0, s.top + bar_h(s.prefs) + 4.0, QUICK_W, quick_height(s)) }
+    let (x, w, h) = prompt_frame(s)
+    (x, s.top + prompt_inset(s), w, h)
+}
+
+/// How thick the marks under a running app are.
+const MARK_H: f32 = 2.0
+
+/// The line that ends the bar, a whole number of pixels.
+fn edge_h(s: State) -> f32 { std.f32.max(1.0, std.f32.round(s.scale)) / s.scale }
+
+/// The space above an app's icon, between it and its marks, and below those, on whole pixels.
+fn app_gaps(s: State) -> (f32, f32, f32) {
+    let rest = std.f32.round((bar_h(s.prefs) - edge_h(s) - icon_w(s.prefs) - MARK_H) * s.scale)
+    let between = std.f32.round(rest / 4.0)
+    let below = std.f32.round((rest - between) / 2.0)
+    ((rest - between - below) / s.scale, between / s.scale, below / s.scale)
+}
 
 fn cell_center(s: State, i: u64) -> f32 { s.left + apps_x(s.prefs) + cell_w(s.prefs) * (i.to_f32() + 0.5) }
 
@@ -102,22 +145,6 @@ fn volume_glyph(st: Status) -> str {
     else { "\u{E995}" }
 }
 
-fn draw_start(p: Prefs, mut v: ui.View<Msg>) {
-    let side = std.f32.floor((mark_w(p) - 2.0) / 4.0) * 2.0
-    let cell = v.style(ui.Style { hover_bg: .Some(ui.Color.from_rgb(0x17171a, 1.0)), corners: .Sharp })
-    let pane = v.style(ui.Style { bg: .Some(paper()), corners: .Sharp })
-    v.col("start", ui.Box { w: .Fixed(cell_w(p)), h: .Fill, align: .Center, justify: .Center, gap: 2.0, style: cell }) { mut v =>
-        for y in 0..2u64 {
-            v.row_ix(y, ui.Box { w: .Hug, gap: 2.0 }) { mut v =>
-                v.rect("l", ui.Box { w: .Fixed(side), h: .Fixed(side), style: pane })
-                v.rect("r", ui.Box { w: .Fixed(side), h: .Fixed(side), style: pane })
-            }
-        }
-    }
-    v.on_click(.Key(0))
-    v.on_input { move e => if e.kind is .Down { button: .Right, .. } { .Send(.Key(KEY_X)) } else { .Pass } }
-}
-
 /// Fills the button from the left, behind its icon.
 fn draw_progress(p: Button, cell: f32, pulse: u64, mut v: ui.View<Msg>) {
     if p.state == 0 { return }
@@ -131,31 +158,6 @@ fn draw_progress(p: Button, cell: f32, pulse: u64, mut v: ui.View<Msg>) {
     }
 }
 
-fn draw_tray_icon(s: State, t: TrayIcon, mut v: ui.View<Msg>) {
-    let spot = Spot.Tray(t.key)
-    let key = t.key
-    let cell = v.style(ui.Style { hover_bg: .Some(ui.Color.from_rgb(0x17171a, 1.0)), corners: .Sharp })
-    let icon = v.style(ui.Style { opacity: 0.75, hover_opacity: .Some(1.0), inherit_hover: true })
-    v.row_at("tray", key, ui.Box { w: .Fixed(tray_cell_w(s.prefs)), h: .Fill, align: .Center, justify: .Center, style: cell }) { mut v =>
-        v.image_styled("icon", ui.Size { w: tray_icon_w(s.prefs), h: tray_icon_w(s.prefs) }, t.icon, icon)
-    }
-    v.on_click(.TrayClick(key, 0))
-    v.on_input { move e =>
-        match e.kind {
-            .Move => if s.hover is .Some(h) && h == spot { .Pass } else { .Send(.Hover(spot, (e.rect.x + e.rect.w / 2.0).to_i64())) }
-            .Leave => .Send(.Unhover(spot))
-            // Menus open on release, or the release would pick their first item.
-            .Down { button, .. } => if button is .Left { .Pass } else { .Take }
-            .Up { button } => match button {
-                .Right => .Send(.TrayClick(key, 1))
-                .Middle => .Send(.TrayClick(key, 2))
-                .Left => .Pass
-            }
-            _ => .Pass
-        }
-    }
-}
-
 fn draw_app(s: State, i: u64, mut v: ui.View<Msg>) {
     let a = s.apps[i]
     let on = s.active_app is .Some(k) && k == i
@@ -164,8 +166,7 @@ fn draw_app(s: State, i: u64, mut v: ui.View<Msg>) {
     let size = icon_w(s.prefs)
     let width = cell_w(s.prefs)
     let badge = badge_w(s.prefs)
-    // The icon and the marks below it, centered together on whole pixels.
-    let top = std.f32.round((bar_h(s.prefs) - size - 2.0) / 2.0 * s.scale) / s.scale
+    let (top, between, _) = app_gaps(s)
     let bg: Option<ui.Color> = if target { .Some(ui.Color.from_rgb(0x3a3a40, 1.0)) } else if a.flash { .Some(ui.Color.from_rgb(0x4a0f1a, 1.0)) } else { .None }
     let cell = v.style(ui.Style { bg, hover_bg: .Some(ui.Color.from_rgb(0x1c1c20, 1.0)), corners: .Sharp })
     let icon = v.style(ui.Style {
@@ -182,11 +183,11 @@ fn draw_app(s: State, i: u64, mut v: ui.View<Msg>) {
             } else {
                 v.image_styled("icon", ui.Size { w: size, h: size }, a.icon, icon)
             }
-            v.spacer("gap", .Fixed(1.0), .Fixed(bar_h(s.prefs) - top - size - 4.0))
-            v.row("marks", ui.Box { w: .Hug, h: .Fixed(2.0), gap: 2.0 }) { mut v =>
+            v.spacer("gap", .Fixed(1.0), .Fixed(between))
+            v.row("marks", ui.Box { w: .Hug, h: .Fixed(MARK_H), gap: 2.0 }) { mut v =>
                 if running {
-                    v.rect("one", ui.Box { w: .Fixed(scaled(s.prefs, if on { 12 } else { 4 })), h: .Fixed(2.0), style: dot })
-                    if a.tasks.len() > 1 { v.rect("two", ui.Box { w: .Fixed(scaled(s.prefs, 4)), h: .Fixed(2.0), style: dot }) }
+                    v.rect("one", ui.Box { w: .Fixed(scaled(s.prefs, if on { 12 } else { 4 })), h: .Fixed(MARK_H), style: dot })
+                    if a.tasks.len() > 1 { v.rect("two", ui.Box { w: .Fixed(scaled(s.prefs, 4)), h: .Fixed(MARK_H), style: dot }) }
                 }
             }
         }
@@ -212,11 +213,27 @@ fn draw_app(s: State, i: u64, mut v: ui.View<Msg>) {
     }
     v.on_input { move e =>
         match e.kind {
-            .Move => if s.hover is .Some(h) && h == Spot.App(i) { .Pass } else { .Send(.Hover(.App(i), (e.rect.x + e.rect.w / 2.0).to_i64())) }
-            .Leave => .Send(.Unhover(.App(i)))
+            .Move => if s.hover is .Some(h) && h == i { .Pass } else { .Send(.Hover(i)) }
+            .Leave => .Send(.Unhover(i))
             .Down { button, .. } => match button {
                 .Right => .Send(.OpenMenu(i))
                 .Middle => .Send(.New(i))
+                .Left => .Pass
+            }
+            _ => .Pass
+        }
+    }
+}
+
+/// Clicks, scrolling and the right-click menu of the widget just drawn.
+fn widget_input(widget: Widget, mut v: ui.View<Msg>) {
+    v.on_click(if widget is .Clock { .Key(KEY_N) } else { .OpenPanel(.Quick) })
+    v.on_input { move e =>
+        match e.kind {
+            .Wheel { dy, .. } => if widget is .Clock { .Pass } else if dy == 0.0 { .Take } else { .Send(.Volume(if dy < 0.0 { 2 } else { -2 })) }
+            .Down { button, .. } => match button {
+                .Right => .Send(.OpenWidgetMenu(widget, (e.rect.x + e.rect.w / 2.0).to_i64()))
+                .Middle => if widget is .Clock { .Pass } else { .Send(.Mute) }
                 .Left => .Pass
             }
             _ => .Pass
@@ -231,22 +248,23 @@ fn draw_status(s: State, mut v: ui.View<Msg>) {
     let text = v.style(ui.Style { color: .Some(paper()), font: bar_font(s.prefs) })
     let low = v.style(ui.Style { color: .Some(ink()), font: bar_font(s.prefs) })
     let st = s.status
-    v.row("status", ui.Box { w: .Hug, h: .Fill, align: .Center, gap: scaled(s.prefs, 10), pad: ui.Insets.xy(scaled(s.prefs, 10), 0.0), style: cell }) { mut v =>
-        v.text("net", network_glyph(st.network), glyph)
+    let half = scaled(s.prefs, 10) / 2.0
+    let part = ui.Box { w: .Hug, h: .Fill, align: .Center, gap: half * 2.0, pad: ui.Insets.xy(half, 0.0), style: cell }
+    v.row("status", ui.Box { w: .Hug, h: .Fill, align: .Center, pad: ui.Insets.xy(half, 0.0) }) { mut v =>
+        v.row("network", part) { mut v => v.text("net", network_glyph(st.network), glyph) }
+        widget_input(.Network, mut v)
         if st.volume >= 0 {
-            v.text("vol", volume_glyph(st), glyph)
-            if s.volume_ticks > 0 { v.text("level", "${st.volume}%", text) }
+            v.row("volume", part) { mut v =>
+                v.text("vol", volume_glyph(st), glyph)
+                if s.volume_ticks > 0 { v.text("level", "${st.volume}%", text) }
+            }
+            widget_input(.Volume, mut v)
         }
         if st.battery >= 0 {
-            v.text("battery", "${st.battery}%${if st.charging != 0 { "+" } else { "" }}", if st.battery <= 20 && st.charging == 0 { low } else { text })
-        }
-    }
-    v.on_click(.Key(KEY_A))
-    v.on_input { move e =>
-        match e.kind {
-            .Wheel { dy, .. } => if dy == 0.0 { .Take } else { .Send(.Volume(if dy < 0.0 { 2 } else { -2 })) }
-            .Down { button: .Middle, .. } => .Send(.Mute)
-            _ => .Pass
+            v.row("battery", part) { mut v =>
+                v.text("charge", "${st.battery}%${if st.charging != 0 { "+" } else { "" }}", if st.battery <= 20 && st.charging == 0 { low } else { text })
+            }
+            widget_input(.Battery, mut v)
         }
     }
 }
@@ -256,34 +274,52 @@ fn draw_bar(s: State, mut v: ui.View<Msg>) {
     let cell = v.style(ui.Style { hover_bg: .Some(ui.Color.from_rgb(0x17171a, 1.0)), corners: .Sharp })
     let text = v.style(ui.Style { color: .Some(paper()), font: bar_font(s.prefs) })
     let title = v.style(ui.Style { color: .Some(quiet()), font: bar_font(s.prefs) })
+    let edge = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x3a3a40, 1.0)), corners: .Sharp })
     let marks = ui.Font.sized(mark_w(s.prefs), GLYPHS)
     let count = s.apps.len()
-    let grow = text_pt(s.prefs) / 12.0
-    let tray_w = if s.prefs.tray { tray_cell_w(s.prefs) * s.tray.len().to_f32() } else { 0.0 }
-    let room = s.width - apps_x(s.prefs) - cell_w(s.prefs) * count.to_f32() - RIGHT_W * grow - tray_w - 24.0
+    let gap = scaled(s.prefs, 16)
+    let (box_x, box_w) = prompt_spot(s)
+    let room = box_x - apps_end(s) - gap
 
-    v.row("root", ui.Box { h: .Fill, align: .Center, style: root }) { mut v =>
-        draw_start(s.prefs, mut v)
-        tool(mut v, "search", "\u{E721}", marks, cell_w(s.prefs), .Key(KEY_S))
-        tool(mut v, "views", "\u{E7C4}", marks, cell_w(s.prefs), .Key(VK_TAB))
-        v.spacer("lead", .Fixed(scaled(s.prefs, 10)), .Fixed(1.0))
-        for i in 0..count { draw_app(s, i, mut v) }
-        v.spacer("mid", .Fixed(scaled(s.prefs, 16)), .Fixed(1.0))
-        if s.prefs.title && room > 60.0 { v.text("title", clip(s.active_title, (room / (7.0 * grow)).to_u64()), title) }
-        v.space()
-        tool(mut v, "toggle", if s.prefs.tray { "\u{E76C}" } else { "\u{E76B}" }, glyph_font(s.prefs), scaled(s.prefs, 22), .Flip(.Tray))
-        v.on_input { move e => if e.kind is .Down { button: .Right, .. } { .Send(.HiddenIcons) } else { .Pass } }
-        if s.prefs.tray { for t in s.tray { if !t.icon.is_none() { draw_tray_icon(s, t, mut v) } } }
-        draw_status(s, mut v)
-        v.row("clock", ui.Box { w: .Hug, h: .Fill, align: .Center, pad: ui.Insets.xy(scaled(s.prefs, 10), 0.0), style: cell }) { mut v => v.text("t", s.clock, text) }
-        v.on_click(.Key(KEY_N))
-        v.row("desktop", ui.Box { w: .Fixed(10.0), h: .Fill, align: .Center, style: cell }) { mut v =>
-            v.rect("line", ui.Box { w: .Fixed(1.0), h: .Fixed(scaled(s.prefs, 14)), style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x444444, 1.0)) }) })
+    // Watched only until the blood flows. From then on it follows the pointer itself.
+    let still = drips(s) && !s.blood.flowing
+    v.stack("root", ui.Box { h: .Fill, style: root }) { mut v =>
+        v.col("bar", ui.Box { h: .Fill }) { mut v =>
+            v.row("strip", ui.Box { h: .Fill, align: .Center }) { mut v =>
+                tool(mut v, "views", "\u{E7C4}", marks, cell_w(s.prefs), .Key(VK_TAB))
+                v.spacer("lead", .Fixed(scaled(s.prefs, 10)), .Fixed(1.0))
+                for i in 0..count { draw_app(s, i, mut v) }
+                v.spacer("mid", .Fixed(gap), .Fixed(1.0))
+                // As wide as the space before the box, which stays put when the title changes.
+                v.row("window", ui.Box { w: .Fixed(std.num.max(0.0, box_x - apps_end(s))), h: .Fill, align: .Center }) { mut v =>
+                    if s.prefs.title && room > 60.0 { v.text("title", clip(s.active_title, (room / (text_pt(s.prefs) * LETTER)).to_u64()), title) }
+                }
+                draw_prompt_box(s, box_w, mut v)
+                v.space()
+                if !s.tray.is_empty() {
+                    tool(mut v, "tray", "\u{E70D}", glyph_font(s.prefs), scaled(s.prefs, 22), .Still)
+                    v.on_input { move e => if e.kind is .Down { .. } { .Send(.OpenTray((e.rect.x + e.rect.w / 2.0).to_i64())) } else { .Pass } }
+                }
+                draw_status(s, mut v)
+                v.row("clock", ui.Box { w: .Hug, h: .Fill, align: .Center, pad: ui.Insets.xy(scaled(s.prefs, 10), 0.0), style: cell }) { mut v => v.text("t", s.clock, text) }
+                widget_input(.Clock, mut v)
+                v.row("desktop", ui.Box { w: .Fixed(10.0), h: .Fill, align: .Center, style: cell }) { mut v =>
+                    v.rect("line", ui.Box { w: .Fixed(1.0), h: .Fixed(scaled(s.prefs, 14)), style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x444444, 1.0)) }) })
+                }
+                v.on_click(.Key(KEY_D))
+            }
+            v.rect("edge", ui.Box { h: .Fixed(edge_h(s)), style: edge })
         }
-        v.on_click(.Key(KEY_D))
+        if s.blood.flowing { draw_blood(s.blood, basin_of(s), edge_h(s), mut v) }
     }
-    v.on_click(.Dismiss)
-    v.on_input { move e => if e.kind is .Down { button: .Right, .. } { .Send(.OpenBarMenu(e.x.to_i64())) } else { .Pass } }
+    v.on_click(.Splash)
+    v.on_input { move e =>
+        match e.kind {
+            .Down { button: .Right, .. } => .Send(.OpenBarMenu(e.x.to_i64()))
+            .Move => if still { .Send(.Stir) } else { .Pass }
+            _ => .Pass
+        }
+    }
 }
 
 fn draw_preview(s: State, i: u64, w: f32, mut v: ui.View<Msg>) {
@@ -318,7 +354,29 @@ fn draw_menu(items: Vec<Item>, mut v: ui.View<Msg>) {
         v.row_ix(i, ui.Box { h: .Fixed(ROW_H), align: .Center, gap: 8.0, pad: ui.Insets.xy(10.0, 0.0), style: row }) { mut v =>
             v.text("label", items[i].label, label)
         }
-        v.on_click(items[i].msg)
+        v.on_click(items[i].msg.clone())
+    }
+}
+
+/// Other apps' tray icons, with the clicks they'd get in the Windows taskbar.
+fn draw_tray(tray: Vec<TrayIcon>, mut v: ui.View<Msg>) {
+    let row = v.style(ui.Style { hover_bg: .Some(ui.Color.from_rgb(0x1c1c20, 1.0)), corners: .Sharp })
+    let label = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0xc8c8cc, 1.0)), hover_color: .Some(white()), inherit_hover: true, font: mono() })
+    for i in 0..tray.len() {
+        let key = tray[i].key
+        v.row_ix(i, ui.Box { h: .Fixed(ROW_H), align: .Center, gap: 10.0, pad: ui.Insets.xy(10.0, 0.0), style: row }) { mut v =>
+            if tray[i].icon.is_none() { v.spacer("icon", .Fixed(TRAY_ICON), .Fixed(TRAY_ICON)) } else { v.image("icon", ui.Size { w: TRAY_ICON, h: TRAY_ICON }, tray[i].icon) }
+            v.text("name", clip(tray[i].name, 36), label)
+        }
+        v.on_click(.TrayClick(key, 0))
+        // Menus open on release, or the release would pick their first item.
+        v.on_input { move e =>
+            match e.kind {
+                .Down { button, .. } => if button is .Left { .Pass } else { .Take }
+                .Up { button } => match button { .Right => .Send(.TrayClick(key, 1)), .Middle => .Send(.TrayClick(key, 2)), .Left => .Pass }
+                _ => .Pass
+            }
+        }
     }
 }
 
@@ -333,11 +391,24 @@ fn draw_popup(s: State, mut v: ui.View<Msg>) {
         .Tip(i) => v.row("tip", ui.Box { h: .Fill, align: .Center, justify: .Center, style: frame }) { mut v =>
             v.text("name", s.apps[i].name, v.style(ui.Style { color: .Some(paper()), font: mono() }))
         }
-        .TrayTip(_) => v.row("tip", ui.Box { h: .Fill, align: .Center, justify: .Center, style: frame }) { mut v =>
-            v.text("name", clip(s.tip, TIP_MAX), v.style(ui.Style { color: .Some(paper()), font: mono() }))
-        }
+        .TrayList(_) => v.col("tray", ui.Box { h: .Fill, style: frame }) { mut v => draw_tray(s.tray, mut v) }
         .Preview(i) => v.row("preview", ui.Box { h: .Fill, gap: POPUP_PAD, style: frame }) { mut v => draw_preview(s, i, w, mut v) }
         .Prefs(_) => v.col("prefs", ui.Box { h: .Fill, style: frame }) { mut v => draw_prefs(s, mut v) }
-        .Menu(_) | .BarMenu(_) => v.col("menu", ui.Box { h: .Fill, style: frame }) { mut v => draw_menu(menu_items(s), mut v) }
+        .Menu(_) | .BarMenu(_) | .WidgetMenu(_, _) => v.col("menu", ui.Box { h: .Fill, style: frame }) { mut v => draw_menu(menu_items(s), mut v) }
     }
+}
+
+fn draw_panel(s: State, mut v: ui.View<Msg>) {
+    let frame = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(0x0e0e10, 1.0)), border: .Some(ui.Color.from_rgb(0x2a2a2e, 1.0)), border_w: 1.0
+        corners: if s.panel is .Quick { .Sharp } else { .Rounded }, radius: PROMPT_RADIUS, pad: ui.Insets.all(if s.panel is .Quick { POPUP_PAD } else { 0.0 })
+    })
+    v.col("panel", ui.Box { h: .Fill, style: frame }) { mut v =>
+        match s.panel {
+            .None => {}
+            .Prompt => draw_prompt_panel(s, mut v)
+            .Quick => draw_quick_panel(s, mut v)
+        }
+    }
+    v.on_input { move e => if e.kind is .Wheel { dy, .. } && s.panel is .Prompt { .Send(.Scroll(dy)) } else { .Pass } }
 }

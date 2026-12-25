@@ -26,12 +26,17 @@
 #define BUTTON_RIGHT (1u << 16)
 #define BUTTON_MIDDLE (2u << 16)
 #define FLAG_REDOCK 1u
+#define FLAG_PROMPT 2u
+#define KIND_POPUP 0u
+#define KIND_BAR 1u
+#define KIND_PANEL 2u
+#define WM_PROMPT (WM_APP + 0x3b1)
 #define MAX_THUMBS 16
 
 // Exported by Blood's `ui` package, in the same executable.
 extern uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b);
 
-static void wide(const uint8_t *s, size_t n, wchar_t out[TEXT_CAP]) {
+void wide(const uint8_t *s, size_t n, wchar_t out[TEXT_CAP]) {
     int k = n ? MultiByteToWideChar(CP_UTF8, 0, (const char *)s, (int)n, out, TEXT_CAP - 1) : 0;
     out[k > 0 ? k : 0] = 0;
 }
@@ -48,6 +53,10 @@ static UINT g_shell_hook, g_taskbar_created;
 static uint32_t g_flags;
 static uint64_t g_flash[32];
 static uint32_t g_flash_n;
+static HWND g_bar_window;
+
+// From the keyboard thread: the Windows key was pressed.
+void ask_for_prompt(void) { if (g_bar_window) PostMessageW(g_bar_window, WM_PROMPT, 0, 0); }
 
 static void post_pointer(HWND h, uint64_t host, uint32_t kind, uint32_t button, LPARAM l) {
     double k = 96.0 / GetDpiForWindow(h) * 16.0;
@@ -55,17 +64,20 @@ static void post_pointer(HWND h, uint64_t host, uint32_t kind, uint32_t button, 
 }
 
 // Blood's Windows host reports only the left button and never reports the pointer leaving, although
-// its event format has both. This adds them.
-static LRESULT CALLBACK bar_proc(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR host) {
+// its event format has both. This adds them. `kind` is one of the KIND_ values.
+static LRESULT CALLBACK bar_proc(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR kind, DWORD_PTR host) {
     switch (m) {
-        case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
+        // Panels are typed in, so they do take the focus.
+        case WM_MOUSEACTIVATE: if (kind == KIND_PANEL) break; return MA_NOACTIVATE;
+        // The event only wakes the app loop, which then reads the flag.
+        case WM_PROMPT: g_flags |= FLAG_PROMPT; blood_ui_post_event(host, EV_MOVE, 0, -1600, -1600); return 0;
         case WM_RBUTTONDOWN: SetCapture(h); post_pointer(h, host, EV_DOWN, BUTTON_RIGHT, l); return 0;
         case WM_RBUTTONUP: ReleaseCapture(); post_pointer(h, host, EV_UP, BUTTON_RIGHT, l); return 0;
         case WM_MBUTTONDOWN: SetCapture(h); post_pointer(h, host, EV_DOWN, BUTTON_MIDDLE, l); return 0;
         case WM_MBUTTONUP: ReleaseCapture(); post_pointer(h, host, EV_UP, BUTTON_MIDDLE, l); return 0;
         case WM_MOUSELEAVE: blood_ui_post_event(host, EV_MOVE, 0, -1600, -1600); break;
         case WM_DISPLAYCHANGE: g_flags |= FLAG_REDOCK; break;
-        case WM_NCDESTROY: RemoveWindowSubclass(h, bar_proc, id); break;
+        case WM_NCDESTROY: RemoveWindowSubclass(h, bar_proc, kind); break;
     }
     if (m == g_taskbar_created && m) g_flags |= FLAG_REDOCK;
     if (m == g_shell_hook && m) {
@@ -78,13 +90,14 @@ static LRESULT CALLBACK bar_proc(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR id
 // Call first: the shell functions below need COM.
 void bar_init(void) { CoInitializeEx(NULL, COINIT_APARTMENTTHREADED); }
 
-uint32_t bar_attach(uint64_t hwnd, uint64_t host, uint32_t main_window) {
+uint32_t bar_attach(uint64_t hwnd, uint64_t host, uint32_t kind) {
     HWND h = (HWND)hwnd;
-    if (main_window) {
+    if (kind == KIND_BAR) {
+        g_bar_window = h;
         g_taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
         if (RegisterShellHookWindow(h)) g_shell_hook = RegisterWindowMessageW(L"SHELLHOOK");
     }
-    return SetWindowSubclass(h, bar_proc, 1, (DWORD_PTR)host);
+    return SetWindowSubclass(h, bar_proc, kind, (DWORD_PTR)host);
 }
 
 uint32_t bar_take_flags(void) { uint32_t f = g_flags; g_flags = 0; return f; }
@@ -93,13 +106,19 @@ uint64_t bar_take_flash(void) { return g_flash_n ? g_flash[--g_flash_n] : 0; }
 
 // Bit 0: over the bar. Bit 1: over the popup. Bit 2: a button is down elsewhere. Bit 3: Esc.
 uint32_t bar_pointer(uint64_t bar, uint64_t popup) {
+    // The low bit means pressed since the last call. After a pause that's old news, such as an Esc meant
+    // for another app, and would close a menu as it opens.
+    static ULONGLONG last;
+    ULONGLONG now = GetTickCount64();
+    const int pressed = now - last > 200 ? 0x8000 : 0x8001;
+    last = now;
     POINT p;
     GetCursorPos(&p);
     HWND at = GetAncestor(WindowFromPoint(p), GA_ROOT);
     uint32_t r = at == (HWND)bar ? 1u : (popup && at == (HWND)popup) ? 2u : 0u;
-    bool down = (GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON) | GetAsyncKeyState(VK_MBUTTON)) & 0x8001;
+    bool down = (GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON) | GetAsyncKeyState(VK_MBUTTON)) & pressed;
     if (down && !r) r |= 4u;
-    if (GetAsyncKeyState(VK_ESCAPE) & 0x8001) r |= 8u;
+    if (GetAsyncKeyState(VK_ESCAPE) & pressed) r |= 8u;
     return r;
 }
 
@@ -242,7 +261,7 @@ static Pixels bitmap_pixels(HBITMAP bmp) {
     return p;
 }
 
-static Pixels item_pixels(IShellItem *item) {
+Pixels item_pixels(IShellItem *item) {
     Pixels p = {0};
     IShellItemImageFactory *f = NULL;
     HBITMAP bmp = NULL;
@@ -422,35 +441,12 @@ static void key(WORD vk, bool up) {
     SendInput(1, &i, sizeof i);
 }
 
-// Presses Win, or Win plus a key.
+// Presses Win plus a key.
 void bar_win_key(uint32_t vk) {
     key(VK_LWIN, false);
-    if (vk) { key((WORD)vk, false); key((WORD)vk, true); }
+    key((WORD)vk, false);
+    key((WORD)vk, true);
     key(VK_LWIN, true);
-}
-
-static DWORD WINAPI flyout_thread(void *arg) {
-    (void)arg;
-    bar_win_key('B');
-    for (int i = 0; i < 20; i++) {
-        Sleep(25);
-        wchar_t cls[64] = L"";
-        GetClassNameW(GetForegroundWindow(), cls, 64);
-        // Never send Enter unless the taskbar really has the focus.
-        if (wcscmp(cls, L"Shell_TrayWnd") == 0) {
-            Sleep(60);
-            key(VK_RETURN, false);
-            key(VK_RETURN, true);
-            break;
-        }
-    }
-    return 0;
-}
-
-// Opens the Windows hidden-icons flyout.
-void bar_hidden_icons(void) {
-    HANDLE t = CreateThread(NULL, 0, flyout_thread, NULL, 0, NULL);
-    if (t) CloseHandle(t);
 }
 
 // mode 0 asks, 1 turns on, 2 turns off. Returns whether the bar starts at login.
@@ -522,6 +518,14 @@ void bar_volume(int32_t delta, uint32_t mute) {
     IAudioEndpointVolume_GetMute(v, &muted);
     if (delta) IAudioEndpointVolume_SetMasterVolumeLevelScalar(v, fminf(1, fmaxf(0, level + delta / 100.0f)), NULL);
     if (mute) IAudioEndpointVolume_SetMute(v, !muted, NULL);
+    IAudioEndpointVolume_Release(v);
+}
+
+void bar_set_volume(int32_t level) {
+    IAudioEndpointVolume *v = speakers();
+    if (!v) return;
+    IAudioEndpointVolume_SetMasterVolumeLevelScalar(v, fminf(1, fmaxf(0, level / 100.0f)), NULL);
+    IAudioEndpointVolume_SetMute(v, level <= 0, NULL);
     IAudioEndpointVolume_Release(v);
 }
 

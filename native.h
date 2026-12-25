@@ -18,7 +18,11 @@
 
 typedef struct { uint8_t *px; int w, h; } Pixels; // premultiplied BGRA, top row first
 
+void wide(const uint8_t *s, size_t n, wchar_t out[TEXT_CAP]);
 uint64_t narrow(const wchar_t *w, uint8_t *out, size_t cap);
 bool exe_of(HWND h, wchar_t out[TEXT_CAP]);
+void ask_for_prompt(void);
+struct IShellItem;
+Pixels item_pixels(struct IShellItem *item);
 Pixels icon_pixels(HICON icon);
 void fit(Pixels p, int size, uint8_t *out);

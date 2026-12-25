@@ -1,0 +1,198 @@
+/// The quick settings panel: volume, brightness and Wi-Fi.
+namespace bar
+
+const QUICK_W: f32 = 340.0
+const NETS_SHOWN: u64 = 8
+/// How many ticks to wait for a network before giving up.
+const JOIN_TICKS: u64 = 500
+
+@derive(Copy, Eq) enum Wifi { None, Off, Denied, Idle, Joining, On }
+
+/// How to join a network. `Other` needs more than a password, such as a work account.
+@derive(Copy, Eq) enum NetKind { Open, Key, Other }
+
+struct Net { name: str, signal: i64 = 0, kind: NetKind = .Key, saved: bool = false, on: bool = false, failed: bool = false }
+
+struct Quick {
+    /// The built-in screen's brightness, or -1 without one.
+    bright: i64 = -1
+    wifi: Wifi = .None
+    nets: Vec<Net> = []
+    /// The network whose row is open, and what's typed there.
+    open: str = ""
+    password: str = ""
+    /// The network being joined, and for how long.
+    joining: str = ""
+    ticks: u64 = 0
+    /// The network that couldn't be joined.
+    failed: str = ""
+}
+
+/// Steps of signal strength. Small changes shouldn't reorder the list.
+fn bars_of(signal: i64) -> i64 { if signal >= 75 { 4 } else if signal >= 50 { 3 } else if signal >= 25 { 2 } else { 1 } }
+
+fn rank_of(n: Net) -> i64 { (if n.on { 100 } else { 0 }) + (if n.saved { 10 } else { 0 }) + bars_of(n.signal) }
+
+/// Reads the list from `bar_wifi_list`: one entry per name, the connected and saved ones first.
+fn parse_networks(text: str) -> (Wifi, Vec<Net>) {
+    let lines = text.lines()
+    let nets: Vec<Net> = []
+    if lines.is_empty() { return (.Idle, move nets) }
+    let state: Wifi = match lines[0].trim() {
+        "none" => .None
+        "off" => .Off
+        "denied" => .Denied
+        "joining" => .Joining
+        "on" => .On
+        _ => .Idle
+    }
+    for i in 1..lines.len() {
+        let part = lines[i].split("\t")
+        if part.len() != 6 { continue }
+        let n = Net {
+            signal: std.num.parse_i64(part[0]) ?? 0, kind: if part[1] == "open" { .Open } else if part[1] == "key" { .Key } else { .Other }
+            saved: part[2] == "1", on: part[3] == "1", failed: part[4] == "1", name: part[5].clone()
+        }
+        let seen = false
+        for k in 0..nets.len() {
+            if nets[k].name != n.name { continue }
+            seen = true
+            nets[k].signal = std.num.max(nets[k].signal, n.signal)
+            nets[k].saved = nets[k].saved || n.saved
+            nets[k].on = nets[k].on || n.on
+        }
+        if !seen { nets.push(move n) }
+    }
+    nets.sort_by { a, b => if rank_of(a) != rank_of(b) { order_of_ints(rank_of(b), rank_of(a)) } else { std.text.cmp(a.name, b.name) } }
+    (state, move nets)
+}
+
+/// Takes in a new list, and notices when joining has worked or failed.
+fn take_networks(mut q: Quick, text: str) {
+    let (state, nets) = parse_networks(text)
+    q.wifi = state
+    q.nets = move nets
+    if q.joining.is_empty() { return }
+    for n in q.nets {
+        if n.name != q.joining { continue }
+        if n.on { q.joining = ""; q.failed = ""; return }
+        if n.failed { q.failed = q.joining.clone(); q.joining = ""; return }
+    }
+}
+
+fn find_net(q: Quick, name: str) -> Option<u64> {
+    for i in 0..q.nets.len() { if q.nets[i].name == name { return .Some(i) } }
+    .None
+}
+
+fn note_of(q: Quick, n: Net) -> str {
+    if n.name == q.joining { "connecting" }
+    else if n.on { "connected" }
+    else if n.name == q.failed { "couldn't connect" }
+    else if n.saved { "saved" }
+    else { "" }
+}
+
+/// Said instead of the list when there isn't one.
+fn wifi_note(q: Quick) -> str {
+    match q.wifi {
+        .None => "No Wi-Fi adapter"
+        .Off => ""
+        .Denied => "Allow location access to see networks"
+        _ => if q.nets.is_empty() { "Looking for networks" } else { "" }
+    }
+}
+
+fn nets_shown(q: Quick) -> u64 { std.num.min(q.nets.len(), NETS_SHOWN) }
+
+fn has_open_row(q: Quick) -> bool { if find_net(q, q.open) is .Some(i) { i < NETS_SHOWN } else { false } }
+
+fn quick_height(s: State) -> f32 {
+    let q = s.quick
+    let rows = nets_shown(q) + 5
+    if s.status.volume >= 0 { rows += 1 }
+    if q.bright >= 0 { rows += 1 }
+    if !wifi_note(q).is_empty() { rows += 1 }
+    if has_open_row(q) { rows += 1 }
+    POPUP_PAD * 2.0 + ROW_H * rows.to_f32() + 9.0 * 2.0
+}
+
+fn password_id() -> ui.Id { ui.key("panel").child("join").child("password") }
+
+fn signal_glyph(signal: i64) -> str {
+    let n = bars_of(signal)
+    if n == 4 { "\u{E701}" } else if n == 3 { "\u{E874}" } else if n == 2 { "\u{E873}" } else { "\u{E872}" }
+}
+
+/// A slider from 0 to 100 that fills its row.
+fn draw_level(key: str, label: str, level: i64, muted: bool, send: fn(i64) -> Msg, mut v: ui.View<Msg>) {
+    v.col(key, ui.Box { h: .Fixed(ROW_H), justify: .Center }) { mut v =>
+        draw_track(label, if muted { "muted" } else { "$level%" }, level.to_f32() / 100.0, QUICK_W, mut v)
+    }
+    v.on_drag { ev =>
+        let next = std.f32.round(std.f32.min(1.0, std.f32.max(0.0, ev.ratio_x())) * 100.0).to_i64()
+        if ev.kind is .Cancel || next == level { .None } else { .Some(send(next)) }
+    }
+    v.on_input { move e => if e.kind is .Wheel { dy, .. } && dy != 0.0 { .Send(send(std.num.clamp(level + if dy < 0.0 { 2 } else { -2 }, 0, 100))) } else { .Pass } }
+}
+
+fn draw_net(q: Quick, n: Net, i: u64, mut v: ui.View<Msg>) {
+    let row = v.style(ui.Style { bg: if n.name == q.open { .Some(ui.Color.from_rgb(0x161619, 1.0)) } else { .None }, hover_bg: .Some(ui.Color.from_rgb(0x1c1c20, 1.0)), corners: .Sharp })
+    let bars = v.style(ui.Style { color: .Some(if n.on { ink() } else { quiet() }), font: ui.Font.sized(14.0, GLYPHS) })
+    let label = v.style(ui.Style { color: .Some(if n.on { white() } else { ui.Color.from_rgb(0xc8c8cc, 1.0) }), font: mono() })
+    let note = v.style(ui.Style { color: .Some(if n.name == q.failed { ink() } else { quiet() }), font: ui.Font.sized(11.0, ui.FACE_MONO) })
+    let lock = v.style(ui.Style { color: .Some(quiet()), font: ui.Font.sized(10.0, GLYPHS) })
+    v.row_ix(i, ui.Box { h: .Fixed(ROW_H), align: .Center, gap: 10.0, pad: ui.Insets.xy(10.0, 0.0), style: row }) { mut v =>
+        v.text("bars", signal_glyph(n.signal), bars)
+        v.text("name", clip(n.name, 22), label)
+        v.space()
+        v.text("note", note_of(q, n), note)
+        if n.kind != .Open { v.text("lock", "\u{E72E}", lock) }
+    }
+    v.on_click(.PressNet(n.name.clone()))
+}
+
+/// The row under an open network: its password, or a button.
+fn draw_join(q: Quick, n: Net, mut v: ui.View<Msg>) {
+    let button = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x561220, 1.0)), hover_bg: .Some(ui.Color.from_rgb(0x74182b, 1.0)), corners: .Sharp })
+    let label = v.style(ui.Style { color: .Some(white()), font: mono() })
+    let note = v.style(ui.Style { color: .Some(quiet()), font: ui.Font.sized(11.0, ui.FACE_MONO) })
+    let field = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x18181b, 1.0)), color: .Some(if q.password.is_empty() { quiet() } else { white() }), caret_ink: .Some(ink()), font: mono(), corners: .Sharp, pad: ui.Insets.xy(8.0, 0.0) })
+    v.row("join", ui.Box { h: .Fixed(ROW_H), align: .Center, gap: 6.0, pad: ui.Insets { left: 34.0, top: 0.0, right: 6.0, bottom: 0.0 } }) { mut v =>
+        if n.on { v.space() }
+        else if n.kind is .Open { v.text("warning", "not encrypted", note); v.space() }
+        else { v.field("password", "Password", q.password, ui.FieldSpec { h: .Fixed(ROW_H - 4.0), style: field }) { move text => .Password(move text) } }
+        v.row("go", ui.Box { w: .Hug, h: .Fixed(ROW_H - 4.0), align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: button }) { mut v => v.text("label", if n.on { "Disconnect" } else { "Connect" }, label) }
+        v.on_click(if n.on { .LeaveNet } else { .JoinNet })
+    }
+}
+
+fn draw_link(key: str, label: str, move msg: Msg, mut v: ui.View<Msg>) {
+    let row = v.style(ui.Style { hover_bg: .Some(ui.Color.from_rgb(0x1c1c20, 1.0)), corners: .Sharp })
+    let text = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0xc8c8cc, 1.0)), hover_color: .Some(white()), inherit_hover: true, font: mono() })
+    v.row(key, ui.Box { h: .Fixed(ROW_H), align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: row }) { mut v => v.text("label", label, text) }
+    v.on_click(move msg)
+}
+
+fn draw_quick_panel(s: State, mut v: ui.View<Msg>) {
+    let q = s.quick
+    v.key(.Escape, ui.Mods {}, .Dismiss)
+    if has_open_row(q) { v.key(.Enter, ui.Mods {}, .JoinNet) }
+    if s.status.volume >= 0 { draw_level("volume", "Volume", s.status.volume.to_i64(), s.status.muted != 0, { n => .SetVolume(n) }, mut v) }
+    if q.bright >= 0 { draw_level("bright", "Brightness", q.bright, false, { n => .SetBright(n) }, mut v) }
+    draw_rule("top", 9.0, mut v)
+    let on = !(q.wifi is .None | .Off)
+    draw_check("Wi-Fi", on, q.wifi is .None, "wifi", mut v)
+    if !(q.wifi is .None) { v.on_click(.SetWifi(!on)) }
+    let said = wifi_note(q)
+    if !said.is_empty() { draw_link("said", said, if q.wifi is .Denied { .Open(.Location) } else { .Still }, mut v) }
+    for i in 0..nets_shown(q) {
+        draw_net(q, q.nets[i], i, mut v)
+        if q.nets[i].name == q.open { draw_join(q, q.nets[i], mut v) }
+    }
+    draw_rule("bottom", 9.0, mut v)
+    draw_link("bluetooth", "Bluetooth settings", .Open(.Bluetooth), mut v)
+    draw_link("sound", "Sound settings", .Open(.Sound), mut v)
+    draw_link("network", "Network settings", .Open(.Network), mut v)
+    draw_link("windows", "Windows quick settings", .Key(KEY_A), mut v)
+}
