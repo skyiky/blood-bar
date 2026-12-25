@@ -31,9 +31,7 @@ struct Screen {
     blood: Blood = Blood {}
     glass: Glass = Glass {}
     shade: Shade = Shade {}
-    /// The picture of the app whose notification is in the box, and the notification it was made for.
-    news: ui.ImageId = ui.ImageId.none()
-    news_of: i64 = 0
+    lamp: Lamp = Lamp {}
 }
 
 /// An app's pictures on one screen. Pictures belong to a window, and are as sharp as its screen.
@@ -111,7 +109,6 @@ fn redraw_icons(mut s: State, n: u64) {
         // No picture has this number.
         if s.apps[i].badge_rev != 0 { s.apps[i].looks[n].badge_drawn = -1 }
     }
-    s.screens[n].news_of = 0
 }
 
 /// Notices new, moved and removed screens, and changed scales.

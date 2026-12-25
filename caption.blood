@@ -79,8 +79,8 @@ fn fit_caption(c: Caption, cols: u64) -> (u64, u64) {
 /// The width of text with the spaces at its end, which don't count by themselves.
 fn full_width(text: str, font: ui.Font, mut v: ui.View<Msg>) -> f32 { v.measure_text("$text.", font) - v.measure_text(".", font) }
 
-/// Draws `count` letters. If there are more, the last ones fade into the bar.
-fn draw_fading(key: str, text: str, count: u64, tone: u32, font: ui.Font, mut v: ui.View<Msg>) {
+/// Draws `count` letters. If there are more, the last ones fade into what's behind them.
+fn draw_fading(key: str, text: str, count: u64, tone: u32, back: u32, font: ui.Font, mut v: ui.View<Msg>) {
     let plain = v.style(ui.Style { color: .Some(ui.Color.from_rgb(tone, 1.0)), font })
     if letters(text) <= count { v.text(key, text, plain); return }
     let bright = count.saturating_sub(FADE)
@@ -97,7 +97,7 @@ fn draw_fading(key: str, text: str, count: u64, tone: u32, font: ui.Font, mut v:
         v.row("head", ui.Box { w: .Fixed(wide), h: .Hug }) { mut v => v.text("t", head, plain) }
         for i in 0..tail.len() {
             let one = full_width(tail[i], font, mut v)
-            let ink = blend(tone, 0x0a0a0a, (i + 1).to_f32() / (FADE + 1).to_f32())
+            let ink = blend(tone, back, (i + 1).to_f32() / (FADE + 1).to_f32())
             v.row_ix(i, ui.Box { w: .Fixed(one), h: .Hug }) { mut v => v.text("t", tail[i], v.style(ui.Style { color: .Some(ink), font })) }
         }
     }
@@ -114,9 +114,9 @@ fn draw_caption(c: Caption, room: f32, p: Prefs, mut v: ui.View<Msg>) {
         v.rect("unsaved", ui.Box { w: .Fixed(side), h: .Fixed(side), style: v.style(ui.Style { bg: .Some(ink()), corners: .Circle }) })
         v.spacer("after", .Fixed(letter * 2.0 - side), .Fixed(1.0))
     }
-    draw_fading("main", c.main, main, MAIN_INK, bar_font(p), mut v)
+    draw_fading("main", c.main, main, MAIN_INK, 0x0a0a0a, bar_font(p), mut v)
     if more > 0 {
         v.spacer("between", .Fixed(letter * CAPTION_GAP.to_f32()), .Fixed(1.0))
-        draw_fading("more", c.more, more, MORE_INK, bar_font(p), mut v)
+        draw_fading("more", c.more, more, MORE_INK, 0x0a0a0a, bar_font(p), mut v)
     }
 }

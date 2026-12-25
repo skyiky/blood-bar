@@ -101,15 +101,14 @@ fn popup_top(s: State) -> f32 {
     c.top + if s.popup is .Prefs(_) { MAX_HEIGHT.to_f32() * (1.0 + EDGE_SHARE) } else { whole_h(s.prefs, c) } + 4.0
 }
 
-/// The panel's left and top edge, width and height. The prompt opens over its box, the others below the
-/// bar at the right.
+/// The panel's left and top edge, width and height. The prompt floats below the lamp, the others are at the
+/// right.
 fn panel_frame(s: State) -> (f32, f32, f32, f32) {
     let c = s.screens[s.at]
     let below = c.top + whole_h(s.prefs, c) + 4.0
     if s.panel is .Quick { return (c.left + c.width - QUICK_W - 4.0, below, QUICK_W, quick_height(s)) }
     if s.panel is .Day { return (c.left + c.width - DAY_W - 4.0, below, DAY_W, day_height(s.day)) }
-    let (x, w, h) = prompt_frame(s)
-    (x, c.top + prompt_inset(s.prefs, c), w, h)
+    prompt_frame(s)
 }
 
 /// How thick the marks under a running app are.
@@ -358,6 +357,7 @@ fn draw_strip(s: State, n: u64, mut v: ui.View<Msg>) {
     let room = box_x - apps_end(s) - gap
     let moving = unsettled(s)
     draw_glass(s.prefs, c, mut v)
+    draw_lamp(s, c, mut v)
     v.col("bar", ui.Box { h: .Fill }) { mut v =>
         v.row("strip", ui.Box { h: .Fill, align: .Center }) { mut v =>
             // It reaches into the corner of the screen, which is easy to hit. A lit up button wouldn't fit the bar's shape.
@@ -368,11 +368,11 @@ fn draw_strip(s: State, n: u64, mut v: ui.View<Msg>) {
             v.spacer("lead", .Fixed(scaled(s.prefs, 10)), .Fixed(1.0))
             for i in 0..count { draw_app(s, n, i, moving, mut v) }
             v.spacer("mid", .Fixed(gap), .Fixed(1.0))
-            // As wide as the space before the box, which stays put when the title changes.
+            // As wide as the space before the lamp's, which stays put when the title changes.
             v.row("window", ui.Box { w: .Fixed(std.num.max(0.0, box_x - apps_end(s))), h: .Fill, align: .Center }) { mut v =>
                 if s.prefs.title { draw_caption(s.caption, room, s.prefs, mut v) }
             }
-            draw_prompt_box(s, c, box_w, mut v)
+            draw_lamp_button(s, n, box_w, mut v)
             v.space()
             if !s.tray.is_empty() {
                 tool(mut v, "tray", "\u{E70D}", glyph_font(s.prefs), scaled(s.prefs, 22), .Still)
@@ -477,16 +477,23 @@ fn draw_popup(s: State, mut v: ui.View<Msg>) {
 }
 
 fn draw_panel(s: State, mut v: ui.View<Msg>) {
+    let floats = s.panel is .Prompt
     let frame = v.style(ui.Style {
         bg: .Some(ui.Color.from_rgb(0x0e0e10, 1.0)), border: .Some(ui.Color.from_rgb(0x2a2a2e, 1.0)), border_w: 1.0
-        corners: if s.panel is .Prompt { .Rounded } else { .Sharp }, radius: PROMPT_RADIUS, pad: ui.Insets.all(if s.panel is .Prompt { 0.0 } else { POPUP_PAD })
+        corners: if floats { .Rounded } else { .Sharp }, radius: PROMPT_RADIUS
     })
-    v.col("panel", ui.Box { h: .Fill, style: frame }) { mut v =>
-        match s.panel {
-            .None => {}
-            .Prompt => draw_prompt_panel(s, mut v)
-            .Quick => draw_quick_panel(s, mut v)
-            .Day => draw_day_panel(s, mut v)
+    v.stack("panel", ui.Box { h: .Fill, style: frame }) { mut v =>
+        if floats && !s.prompt.light.is_none() {
+            let (_, _, w, _) = prompt_frame(s)
+            v.image_styled("light", ui.Size { w, h: FIELD_H }, s.prompt.light, v.style(ui.Style { opacity: s.screens[s.at].lamp.glow }))
+        }
+        v.col("content", ui.Box { h: .Fill, pad: ui.Insets.all(if floats { 0.0 } else { POPUP_PAD }) }) { mut v =>
+            match s.panel {
+                .None => {}
+                .Prompt => draw_prompt_panel(s, mut v)
+                .Quick => draw_quick_panel(s, mut v)
+                .Day => draw_day_panel(s, mut v)
+            }
         }
     }
     v.on_input { move e => if e.kind is .Wheel { dy, .. } && s.panel is .Prompt { .Send(.Scroll(dy)) } else { .Pass } }

@@ -300,8 +300,16 @@ test "the PC can be locked or shut down by typing it" {
 
 const SESSIONS: str = "{\"data\":[{\"id\":\"ses_1\",\"projectID\":\"p\",\"cost\":0.5,\"title\":\"Fix the bar\",\"time\":{\"created\":1},\"location\":{\"directory\":\"D:\\\\source\"}},{\"id\":\"ses_2\",\"title\":\"Nightly\",\"location\":{\"directory\":\"C:\\\\Users\\\\d\\\\AppData\\\\Local\\\\Watch\"}},{\"id\":\"ses_3\",\"title\":\"Notes\",\"location\":{\"directory\":\"D:\\\\notes\"}},{\"id\":\"ses_4\",\"title\":\"Again\",\"location\":{\"directory\":\"D:\\\\source\"}}],\"cursor\":{\"next\":\"x\"}}\n"
 
-test "an empty box lists recent sessions, and Tab goes through their folders" {
+test "an empty box lists recent sessions when asked to, and Tab goes through their folders" {
     let p = sample_prompt()
+    take_past(mut p, Ask {}, SESSIONS)
+    assert p.past.len() == 3 && p.hits.is_empty()
+    // A question that's still open shows without asking.
+    find_hits(mut p, Ask { stage: .Working, id: "ses_3" })
+    assert p.hits.len() == 1 && p.hits[0] == .Current && !has_heading(p)
+    find_hits(mut p, Ask { stage: .Done, id: "ses_3" })
+    assert p.hits.is_empty()
+    p.recent = true
     take_past(mut p, Ask {}, SESSIONS)
     assert p.past.len() == 3 && p.hits.len() == 3 && p.at is .None
     assert p.folder == "D:\\source" && p.folders.len() == 2
@@ -318,6 +326,7 @@ test "an empty box lists recent sessions, and Tab goes through their folders" {
 
 test "arrow keys stay inside the list" {
     let p = sample_prompt()
+    p.recent = true
     take_past(mut p, Ask {}, SESSIONS)
     step_choice(mut p, p.hits.len(), -1)
     assert p.at is .None
@@ -442,33 +451,92 @@ test "an app's marks stay clear of its icon and of the line that ends the bar" {
     }
 }
 
-test "the box has even space above and below, and its panel opens right over it" {
+test "the lamp has even space above and below, and the box floats below the bar" {
     for scale in [1.0f32, 1.25f32, 1.5f32, 2.0f32] {
         let h: i64 = MIN_HEIGHT
         while h <= MAX_HEIGHT {
             let s = State { screens: [Screen { width: 1920.0, scale }], prefs: Prefs { height: h }, panel: .Prompt }
-            let inset = prompt_inset(s.prefs, s.screens[0])
-            let box_h = prompt_h(s.prefs, s.screens[0])
-            assert inset >= 2.0 && box_h >= text_pt(s.prefs) + 4.0
-            let (_, y, _, tall) = panel_frame(s)
-            assert y == inset && tall == box_h + prompt_body(s)
+            let shape = shape_of(s, s.screens[0])
+            assert shape.w > shape.h * 8 && shape.h >= 6 && lamp_top(shape) * 2 + shape.h == shape.bar
+            let (x, y, w, tall) = panel_frame(s)
+            assert y > whole_h(s.prefs, s.screens[0]) && tall == FIELD_H && x * 2.0 + w == 1920.0
+            // The sign has space for its letters, and the bar for the sign.
+            assert scaled(s.prefs, SIGN_H) >= text_pt(s.prefs) + 4.0 && scaled(s.prefs, SIGN_H) + 4.0 <= bar_h(s.prefs)
             h += 2
         }
     }
 }
 
-test "the prompt stays in the middle until the apps need the space" {
+/// How much of what's behind it a pixel covers, and how bright its red part is.
+fn lamp_at(px: Vec<u8>, wide: u64, x: u64, y: u64) -> (u8, u8) { (px[(y * wide + x) * 4 + 3], px[(y * wide + x) * 4]) }
+
+test "light seeps out around the lamp and fades away" {
+    let shape = Shape { w: 252, h: 18, bar: 66, whole: 71 }
+    let wide = lamp_span(shape, 1.5)
+    let (dim, lit) = (shine(dim_beam(), shape, wide, 1.5), shine(lit_beam(), shape, wide, 1.5))
+    let (middle, top) = (wide / 2, lamp_top(shape))
+    assert lamp_at(lit, wide, middle, top + 9).0 > 240 && lamp_at(lit, wide, middle, top + 9).1 > 240
+    // The glass shows through while it's dim.
+    assert lamp_at(dim, wide, middle, top + 9).0 < 100 && lamp_at(dim, wide, middle, top + 9).0 > 0
+    let last: u64 = 1000000
+    for up in 2..20u64 {
+        let (cover, tone) = lamp_at(lit, wide, middle, top - up)
+        let light = cover.to_u64() * tone.to_u64()
+        assert light <= last
+        last = light
+    }
+    assert last > 0 && lamp_at(lit, wide, 0, top + 9).0 == 0 && lamp_at(lit, wide, wide - 1, top + 9).0 == 0
+}
+
+test "the lamp lights up at once, and goes out slowly" {
+    let s = State { at: 0 }
+    assert lamp_level(s, 0, 0.0) == 0.0 && !glow_lamps(mut s, 0.0, 0.016)
+    s.lamp_at = .Some(0)
+    assert lamp_level(s, 0, 0.0) == HOVER_LEVEL
+    s.panel = .Prompt
+    let (up, brightest): (u64, f32) = (0, 0.0)
+    while glow_lamps(mut s, 0.0, 0.016) { up += 1; brightest = std.f32.max(brightest, s.screens[0].lamp.glow); assert up < 200 }
+    assert s.screens[0].lamp.glow == LIT_LEVEL && brightest > LIT_LEVEL && brightest <= 1.0
+    s.panel = .None
+    s.lamp_at = .None
+    let (down, half): (u64, u64) = (0, 0)
+    while glow_lamps(mut s, 0.0, 0.016) { down += 1; if s.screens[0].lamp.glow > LIT_LEVEL / 2.0 { half = down }; assert down < 200 }
+    assert s.screens[0].lamp.glow == 0.0 && half > 5
+}
+
+test "the lamp shows how a question is getting on" {
+    let s = State { ask: Ask { stage: .Working } }
+    // It breathes, and is never as bright as when it's done.
+    let (low, high): (f32, f32) = (1.0, 0.0)
+    for i in 0..40u64 { let l = lamp_level(s, 0, i.to_f64() * 0.1); low = std.f32.min(low, l); high = std.f32.max(high, l) }
+    assert low > 0.0 && low < 0.15 && high > 0.5 && high < LIT_LEVEL
+    s.ask.stage = .Waiting
+    assert lamp_level(s, 0, 0.0) == LIT_LEVEL && lamp_calls(s.ask)
+    for _ in 0..60 { let _ = glow_lamps(mut s, 0.0, 0.016) }
+    assert s.screens[0].lamp.hue == 1.0
+    // White again once it's being answered.
+    s.panel = .Prompt
+    for _ in 0..60 { let _ = glow_lamps(mut s, 0.0, 0.016) }
+    assert s.screens[0].lamp.hue == 0.0 && s.screens[0].lamp.glow == LIT_LEVEL
+    s.panel = .None
+    s.ask = Ask { stage: .Done, seen: false }
+    assert lamp_level(s, 0, 0.0) == LIT_LEVEL && !lamp_calls(s.ask)
+    s.ask.seen = true
+    assert lamp_level(s, 0, 0.0) == 0.0
+}
+
+test "the lamp stays in the middle until the apps need the space" {
     let s = State { screens: [Screen { width: 1920.0 }] }
     let (x, w) = prompt_spot(s, s.screens[0])
     assert w == 520.0 && x == 700.0
-    let (px, pw, _) = prompt_frame(s)
-    assert px == x && pw == w
+    let (px, _, pw, _) = prompt_frame(s)
+    assert px + pw / 2.0 == x + w / 2.0
     for i in 0..60u64 {
         s.apps.push(pin("$i"))
         let (left, wide) = prompt_spot(s, s.screens[0])
         assert left >= apps_end(s) || wide == cell_w(s.prefs)
-        let (fx, fw, _) = prompt_frame(s)
-        assert fw >= 520.0 && fx + fw <= 1920.0
+        let (fx, _, fw, _) = prompt_frame(s)
+        assert fw == SEARCH_W && fx >= 0.0 && fx + fw <= 1920.0
     }
     assert prompt_spot(s, s.screens[0]).1 == cell_w(s.prefs)
 }
@@ -1051,7 +1119,7 @@ test "new notifications pop up one after another, but not the ones from before" 
     assert s.toasts.queue.len() == 3 && s.toasts.queue[0].id == 23 && s.toasts.queue[2].id == 25
 }
 
-test "a notification waits for the pointer to leave the box, and gives up after a while" {
+test "a notification waits for the pointer to leave the lamp, and gives up after a while" {
     let s = toast_bar()
     arrive(mut s, [1, 2])
     watch_toast(mut s, 50, true)
@@ -1095,7 +1163,7 @@ test "nothing pops up with do not disturb, with the setting off, or while Window
     assert calm.toasts.queue.len() == 1 && calm.toasts.queue[0].id == 3 && is_quiet(calm) == .Some(false)
 }
 
-test "a notification that's gone from the list leaves the box" {
+test "a notification that's gone from the list leaves the lamp" {
     let s = toast_bar()
     arrive(mut s, [1, 2])
     watch_toast(mut s, 50, false)
@@ -1106,8 +1174,8 @@ test "a notification that's gone from the list leaves the box" {
 
 test "a notification fits in one line, and its card shows the rest" {
     let n = Note { id: 1, name: "Mail", title: "Anna", body: "Lunch?\nAt noon" }
-    assert toast_caption(n, false).main == "Anna" && toast_caption(n, true).main == "Mail: Anna"
-    assert toast_caption(Note { id: 1, name: "Mail", body: "Hi" }, false).main == "Mail"
+    assert toast_caption(n).main == "Mail: Anna"
+    assert toast_caption(Note { id: 1, name: "Mail", body: "Hi" }).main == "Mail"
     let long = Note { id: 1, title: "T", body: std.text.repeat("many words ", 200) }
     let (title, body) = card_lines(long)
     assert title.len() == 1 && body.len() == TOAST_LINES && body[TOAST_LINES - 1].text.ends_with("...")

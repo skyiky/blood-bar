@@ -50,7 +50,7 @@ const KEY_N: u32 = 0x4E
     /// The pointer moved over the bar.
     Stir
     OpenPanel(Panel), FocusField
-    ClickPrompt, Query(str), Choose(u64), TakeHit(u64), Submit, AskNow, NextFolder, Step(i64), Scroll(f32)
+    ClickPrompt, OverLamp(Option<u64>), Recent, Query(str), Choose(u64), TakeHit(u64), Submit, AskNow, NextFolder, Step(i64), Scroll(f32)
     OpenTerminal, StopAsk, LeaveTalk, LastQuestion
     SetVolume(i64), SetBright(i64), SetWifi(bool)
     PressNet(str), Password(str), JoinNet, LeaveNet
@@ -118,6 +118,8 @@ struct State {
     /// The app under the pointer, and the screen it's on.
     hover: Option<u64> = .None
     hover_at: u64 = 0
+    /// The screen whose lamp the pointer is on.
+    lamp_at: Option<u64> = .None
     /// Set once the pointer has used this button, so its preview doesn't open again.
     hover_done: bool = false
     hover_ticks: u64 = 0
@@ -158,7 +160,7 @@ struct State {
 }
 
 fn busy(s: State) -> bool {
-    !(s.popup is .None) || !(s.panel is .None) || s.hover is .Some(_) || s.volume_ticks > 0 || s.look_ticks > 0 || s.blink_ticks > 0 || s.ask.stage is .Starting || s.toasts.note.id != 0
+    !(s.popup is .None) || !(s.panel is .None) || s.hover is .Some(_) || s.volume_ticks > 0 || s.look_ticks > 0 || s.blink_ticks > 0 || s.ask.stage is .Starting | .Working || s.toasts.note.id != 0
 }
 
 fn tick(mut s: State) needs { Win, Native } {
@@ -190,8 +192,8 @@ fn toward(mut x: f32, to: f32, by: f32) -> bool {
     true
 }
 
-/// Moves the bars' ends, the notification in the box and dragged apps on to the time `now`. True if the bars
-/// need drawing again.
+/// Moves the bars' ends, their lamps, the notification there and dragged apps on to the time `now`. True if
+/// the bars need drawing again.
 fn glide(mut s: State, now: u64) -> bool {
     let note_to = if s.toasts.note.id == 0 || s.toasts.leaving { 0.0f32 } else { 1.0f32 }
     // Nothing to see yet.
@@ -203,6 +205,7 @@ fn glide(mut s: State, now: u64) -> bool {
     let dt = if s.lively { std.f32.min(0.034, passed.to_f64().to_f32() / 1000000000.0) } else { 1.0 }
     let moved = toward(mut s.toasts.slide, note_to, dt / SLIDE_S)
     if glide_apps(mut s, dt) { moved = true }
+    if glow_lamps(mut s, now.to_f64() / 1000000000.0, dt) { moved = true }
     for n in 0..s.screens.len() {
         let to = ends_to(s.screens[n])
         if toward(mut s.screens[n].shut, to, dt / SHUT_S) { moved = true }
@@ -271,6 +274,8 @@ fn update(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Win, Native, s
         .Still => {}
         .OpenPanel(p) => open_panel(mut s, p)
         .FocusField => cmds.focus(if s.panel is .Prompt { prompt_id() } else { password_id() })
+        .OverLamp(at) => s.lamp_at = at
+        .Recent => { s.prompt.recent = !s.prompt.recent; find_hits(mut s.prompt, s.ask); s.focus_in = 1 }
         .ClickPrompt => { open_panel(mut s, .Prompt); s.prompt.talking = s.panel is .Prompt && wants_look(s.ask) }
         .Query(text) => { s.prompt.query = text.clone(); s.prompt.armed = .None; find_hits(mut s.prompt, s.ask); if s.prompt.talking { s.prompt.at = if need_at(s.ask) is .Some(i) { typed_choice(s.ask.needs[i], text) } else { .None } } }
         .Choose(k) => if !s.prompt.talking { s.prompt.at = .Some(k) }
@@ -279,7 +284,10 @@ fn update(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Win, Native, s
             let count = talk_choices(s.prompt, s.ask).len()
             if s.prompt.talking && count > 0 && (by == 1 || by == -1) { step_choice(mut s.prompt, count, by) }
             else if s.prompt.talking { let (lines, _) = talk_lines(s.ask); scroll_reply(mut s.prompt, lines.len(), talk_rows(s.ask), by.to_f32() * SCROLL_STEP) }
-            else { step_choice(mut s.prompt, s.prompt.hits.len(), by) }
+            else {
+                if s.prompt.hits.is_empty() && by == 1 { s.prompt.recent = true; find_hits(mut s.prompt, s.ask) }
+                step_choice(mut s.prompt, s.prompt.hits.len(), by)
+            }
         }
         .Scroll(dy) => if s.prompt.talking { let (lines, _) = talk_lines(s.ask); scroll_reply(mut s.prompt, lines.len(), talk_rows(s.ask), dy) }
         .TakeHit(k) => if s.prompt.talking { take_choice(mut s, k) } else { take_hit(mut s, k) }
@@ -460,7 +468,7 @@ fn renew_bar(mut s: State, n: u64, all: bool, mut r: ui.app.Runner<Pane, Msg>) n
     let flowed = flow(mut s, n, r.now_ns())
     let _ = r.with_window(.Bar(n)) { mut w =>
         if refresh_pictures(mut s, n, mut w) { changed = true }
-        if refresh_toast(mut s, n, mut w) { changed = true }
+        if refresh_lamp(mut s, n, mut w) { changed = true }
         if refresh_glass(mut s.screens[n], s.prefs, mut w, flowed) { changed = true }
     }
     if changed || flowed { r.invalidate(.Bar(n)) }
@@ -475,7 +483,11 @@ fn renew(mut s: State, mut r: ui.app.Runner<Pane, Msg>) needs { Win, Native, std
     if all { r.invalidate(.Panel) }
     if meet_need(mut s.prompt, s.ask) { r.invalidate(.Panel) }
     keep_ask(mut s)
-    if glide(mut s, r.now_ns()) { all = true }
+    if glide(mut s, r.now_ns()) {
+        all = true
+        // The lamp shines on it.
+        if s.panel is .Prompt { r.invalidate(.Panel) }
+    }
     for n in 0..s.screens.len() {
         // The window of a new screen opens next turn.
         if r.is_open(.Bar(n)) && r.is_open(.Shade(n)) { renew_bar(mut s, n, all, mut r) }
@@ -491,7 +503,7 @@ fn renew(mut s: State, mut r: ui.app.Runner<Pane, Msg>) needs { Win, Native, std
     }
     if s.panel is .None {
         // Its pictures closed with it.
-        if s.panel_hwnd != 0 { s.day.icons = []; for i in 0..s.prompt.apps.len() { s.prompt.apps[i].icon = ui.ImageId.none(); s.prompt.apps[i].face = .None } }
+        if s.panel_hwnd != 0 { s.day.icons = []; s.prompt.light = ui.ImageId.none(); for i in 0..s.prompt.apps.len() { s.prompt.apps[i].icon = ui.ImageId.none(); s.prompt.apps[i].face = .None } }
         s.panel_hwnd = 0
     } else if s.panel_hwnd != 0 {
         if s.focus_in > 0 {
@@ -500,7 +512,7 @@ fn renew(mut s: State, mut r: ui.app.Runner<Pane, Msg>) needs { Win, Native, std
         }
         if s.panel is .Prompt {
             let drawn = false
-            let _ = r.with_window(.Panel) { mut w => drawn = refresh_launches(mut s, mut w) }
+            let _ = r.with_window(.Panel) { mut w => drawn = refresh_launches(mut s, mut w); if refresh_light(mut s, mut w) { drawn = true } }
             if drawn { r.invalidate(.Panel) }
         } else if s.panel is .Day {
             let drawn = false

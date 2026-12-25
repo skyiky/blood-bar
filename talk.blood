@@ -1,8 +1,9 @@
 /// What the box does: opens what was found, asks OpenCode, and sends it answers.
 namespace bar
 
-/// Empties the box, which brings back the recent sessions.
+/// Empties the box.
 fn clear_prompt(mut s: State) {
+    s.prompt.recent = false
     s.prompt.query = ""
     s.prompt.armed = .None
     s.prompt.top = 0

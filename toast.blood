@@ -1,4 +1,4 @@
-/// New notifications, shown for a moment in the box in the middle of the bar instead of in Windows'
+/// New notifications, shown for a moment on the lamp in the middle of the bar instead of in Windows'
 /// pop-ups.
 namespace bar
 
@@ -15,8 +15,8 @@ const TOAST_REST_MS: i64 = 300
 const TOAST_MOST: u64 = 3
 /// The most lines of text below the title.
 const TOAST_LINES: u64 = 8
-/// Seconds one takes to slide in or out.
-const SLIDE_S: f32 = 0.24
+/// Seconds the lamp takes to grow for one, or to shrink again.
+const SLIDE_S: f32 = 0.28
 
 struct Toasts {
     /// The newest one looked at. Those from before the bar started don't pop up.
@@ -24,11 +24,11 @@ struct Toasts {
     /// The oldest first.
     queue: Vec<Note> = []
     waited: i64 = 0
-    /// The one in the box, or without an ID if there's none.
+    /// The one on the lamp, or without an ID if there's none.
     note: Note = Note { id: 0 }
     left: i64 = 0
     leaving: bool = false
-    /// How far it has slid into the box, from 0 to 1.
+    /// How far the lamp has grown for it, from 0 to 1.
     slide: f32 = 0.0
     /// How long the pointer has been on it.
     rested: i64 = 0
@@ -64,7 +64,7 @@ fn collect_toasts(mut s: State) {
     s.toasts.waited = 0
 }
 
-/// Whether the box on this screen has space for one.
+/// Whether there's space for one on this screen's bar.
 fn has_room(s: State, n: u64) -> bool { prompt_spot(s, s.screens[n]).1 >= PROMPT_MIN }
 
 /// Shows the next one when its time comes, and lets it go again. `over` means the pointer is on it, or
@@ -74,7 +74,7 @@ fn watch_toast(mut s: State, step: i64, over: bool) {
         if s.toasts.queue.is_empty() { return }
         s.toasts.waited += step
         if s.toasts.waited > TOAST_WAIT_MS || s.prefs.quiet || !s.prefs.popups { s.toasts.queue = []; return }
-        // Never under the pointer, where it could take a click meant for the box.
+        // Never under the pointer, where it could take a click meant for the lamp.
         if over || all_hidden(s) || !(s.panel is .None) || !(s.popup is .None) { return }
         let next = s.toasts.queue[0].clone()
         s.toasts.queue = s.toasts.queue[1..].to_vec()
@@ -98,7 +98,7 @@ fn watch_toast(mut s: State, step: i64, over: bool) {
     }
 }
 
-/// The pointer is over the box, on any screen.
+/// The pointer is where one appears, on any screen.
 fn over_box(s: State) -> bool needs { Win } {
     let c = s.screens[s.over]
     let .Some(at) = over_bar(s.prefs, c) else { return false }
@@ -106,52 +106,46 @@ fn over_box(s: State) -> bool needs { Win } {
     at.0 >= x && at.0 < x + w
 }
 
-/// Uploads the picture of the app it came from for a screen. Returns whether it changed.
-fn refresh_toast(mut s: State, n: u64, mut w: ui.Window) -> bool needs { Native, ui.WindowHost } {
-    if s.screens[n].news_of == s.toasts.note.id || s.toasts.note.id == 0 { return false }
-    s.screens[n].news_of = s.toasts.note.id
-    let size = (toast_icon(s.prefs) * s.screens[n].scale).to_u64()
-    let old = s.screens[n].news
-    if app_picture(s, s.toasts.note.app, size) is .Some(px) { s.screens[n].news = w.replace_image(old, px, size, size) }
-    else { s.unused.push((n, old)); s.screens[n].news = ui.ImageId.none() }
-    true
-}
-
 // ---------------------------------------------------------------- drawing
 
-fn toast_icon(p: Prefs) -> f32 { scaled(p, 18) }
-
-/// In one line. The app is named only if there's no picture to tell it.
-fn toast_caption(n: Note, named: bool) -> Caption {
+/// In one line, with the app's name first.
+fn toast_caption(n: Note) -> Caption {
     let main = one_line(n.title)
     if main.is_empty() { return Caption { main: n.name.clone(), more: one_line(n.body) } }
-    Caption { main: if named { "${n.name}: $main" } else { move main }, more: one_line(n.body) }
+    Caption { main: "${n.name}: $main", more: one_line(n.body) }
 }
 
-/// The notification in the box, which is `w` wide, with the picture of its app.
-fn draw_toast(s: State, picture: ui.ImageId, w: f32, h: f32, mut v: ui.View<Msg>) {
+/// The space on the sign before the letters, and for the x after them.
+fn sign_pad(p: Prefs) -> f32 { scaled(p, 14) }
+fn sign_drop(p: Prefs) -> f32 { scaled(p, 26) }
+
+/// As wide as what it says, if there's space for that.
+fn sign_w(s: State, c: Screen) -> f32 {
+    let t = toast_caption(s.toasts.note)
+    let cols = letters(t.main) + if t.more.is_empty() { 0 } else { CAPTION_GAP + letters(t.more) }
+    std.f32.min(prompt_spot(s, c).1, std.f32.max(scaled(s.prefs, LAMP_W), (cols + 1).to_f32() * text_pt(s.prefs) * LETTER + sign_pad(s.prefs) * 2.0 + sign_drop(s.prefs)))
+}
+
+/// The notification on the sign, which is `w` wide.
+fn draw_sign(s: State, w: f32, shown: f32, mut v: ui.View<Msg>) {
     let n = s.toasts.note
-    let icon = toast_icon(s.prefs)
-    let pad = scaled(s.prefs, 10)
-    let drop = scaled(s.prefs, 24)
     let font = bar_font(s.prefs)
     let letter = text_pt(s.prefs) * LETTER
-    let named = picture.is_none()
-    let c = toast_caption(n, named)
-    let room = w - pad * 2.0 - drop - if named { 0.0 } else { icon + pad }
-    let (main, more) = fit_caption(c, (std.num.max(0.0, room) / letter).to_u64())
-    v.row("note", ui.Box { h: .Fixed(h), align: .Center, pad: ui.Insets { left: pad, top: 0.0, right: 2.0, bottom: 0.0 } }) { mut v =>
-        if !named { v.image("icon", ui.Size { w: icon, h: icon }, picture); v.spacer("after", .Fixed(pad), .Fixed(1.0)) }
-        draw_fading("main", c.main, main, 0xffffff, font, mut v)
+    let (pad, drop) = (sign_pad(s.prefs), sign_drop(s.prefs))
+    let c = toast_caption(n)
+    let (main, more) = fit_caption(c, (std.num.max(0.0, w - pad * 2.0 - drop) / letter).to_u64())
+    v.row("note", ui.Box { w: .Fixed(w), h: .Fixed(scaled(s.prefs, SIGN_H)), align: .Center, pad: ui.Insets { left: pad, top: 0.0, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { opacity: shown }) }) { mut v =>
+        draw_fading("main", c.main, main, SIGN_INK, SIGN_BACK, font, mut v)
         if more > 0 {
             v.spacer("between", .Fixed(letter * CAPTION_GAP.to_f32()), .Fixed(1.0))
-            draw_fading("more", c.more, more, 0x9c9ca2, font, mut v)
+            draw_fading("more", c.more, more, SIGN_FAINT, SIGN_BACK, font, mut v)
         }
         v.space()
-        draw_glyph_button("drop", "\u{E8BB}", std.f32.max(8.0, scaled(s.prefs, 9)), 0x6a6a70, drop, drop, .DropNote(n.id), mut v)
+        let mark = v.style(ui.Style { color: .Some(ui.Color.from_rgb(SIGN_FAINT, 1.0)), hover_color: .Some(ui.Color.from_rgb(0x000000, 1.0)), inherit_hover: true, font: ui.Font.sized(std.f32.max(8.0, scaled(s.prefs, 9)), GLYPHS) })
+        v.row("drop", ui.Box { w: .Fixed(drop), h: .Fill, align: .Center, justify: .Center }) { mut v => v.text("g", "\u{E8BB}", mark) }
+        v.on_click(.DropNote(n.id))
     }
 }
-
 /// The lines of the card with all of the text, the title's first.
 fn card_lines(n: Note) -> (Vec<Line>, Vec<Line>) {
     let cols = ((PROMPT_W.to_f32() - POPUP_PAD * 2.0 - 22.0) / (12.0 * LETTER)).to_u64()

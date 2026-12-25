@@ -1,0 +1,278 @@
+/// The light in the middle of the bar: a frosted plate that's lit from behind, set into the dark glass. A
+/// little light leaks out around it. It's dim until it's used or has something to say. For a notification it
+/// grows into a sign.
+namespace bar
+
+/// Its size and that of the sign, in points for a bar at full size.
+const LAMP_W: i64 = 168
+const LAMP_H: i64 = 12
+const SIGN_H: i64 = 26
+const LAMP_ROUND: f32 = 3.0
+/// How far its light reaches.
+const SPILL: f32 = 34.0
+/// How bright it stays while it's on. What's left above that is for the moment it turns on.
+const LIT_LEVEL: f32 = 0.90
+const HOVER_LEVEL: f32 = 0.22
+/// Steps from white to crimson, and from dark to bright.
+const HUE_STEPS: f32 = 16.0
+const SHADES: u64 = 1023
+/// Seconds between two breaths while OpenCode works.
+const BREATH_S: f64 = 3.4
+/// The letters on the sign.
+const SIGN_INK: u32 = 0x17171b
+const SIGN_FAINT: u32 = 0x5a5a63
+const SIGN_BACK: u32 = 0xdfe2e9
+
+/// The pictures of the plate when it's dim and when it's lit, which is on top and as visible as `glow`.
+struct Lamp {
+    dim: ui.ImageId = ui.ImageId.none()
+    lit: ui.ImageId = ui.ImageId.none()
+    /// What they were drawn for.
+    shape: Shape = Shape {}
+    glow: f32 = 0.0
+    /// How fast that changes, for a second.
+    pace: f32 = 0.0
+    /// From white at 0 to crimson at 1.
+    hue: f32 = 0.0
+}
+
+/// In pixels, apart from the hue, which is counted in steps.
+@derive(Copy, Eq) struct Shape { w: u64 = 0, h: u64 = 0, bar: u64 = 0, whole: u64 = 0, hue: u64 = 0 }
+
+/// How much light there is, from 0 to 1: on the plate's edge, how much more in its middle, in the gap around
+/// it, on the glass close by and further away, and on the bar's rim below.
+@derive(Copy) struct Beam { plate: f32, heart: f32, gap: f32, near: f32, wide: f32, rim: f32 }
+
+/// The gap is brighter than the plate while it's dim, so the light seems to be behind it.
+fn dim_beam() -> Beam { Beam { plate: 0.23, heart: 0.12, gap: 0.37, near: 0.27, wide: 0.10, rim: 0.10 } }
+fn lit_beam() -> Beam { Beam { plate: 0.96, heart: 0.06, gap: 1.0, near: 0.58, wide: 0.40, rim: 0.50 } }
+/// Where a pixel is compared to a rounded box around the middle: above 0 outside of it.
+fn off_box(x: f32, y: f32, half_w: f32, half_h: f32, round: f32) -> f32 {
+    let (dx, dy) = (std.f32.abs(x) - half_w + round, std.f32.abs(y) - half_h + round)
+    let (ox, oy) = (std.f32.max(dx, 0.0), std.f32.max(dy, 0.0))
+    std.f32.sqrt(ox * ox + oy * oy) + std.f32.min(std.f32.max(dx, dy), 0.0) - round
+}
+
+/// The light on the glass outside of the plate, at this distance from it.
+fn spilled(b: Beam, off: f32, p: f32) -> f32 {
+    let left = std.f32.max(0.0, 1.0 - off / (SPILL * p))
+    let gap = b.gap * bump(off, 0.7 * p, 0.8 * p)
+    std.f32.max(gap, (b.near * std.f32.exp(0.0 - off / (3.0 * p)) + b.wide * std.f32.exp(0.0 - off / (12.0 * p))) * left * left)
+}
+
+/// The color of light `l`. Red gets paler where it's brighter, like a real lamp.
+fn lamp_color(l: f32, hue: f32) -> (f32, f32, f32) {
+    let hot = l * l * 0.55
+    (mix(0.98, mix(0.89, 1.0, hot), hue), mix(0.985, mix(0.08, 0.42, hot), hue), mix(1.0, mix(0.18, 0.47, hot), hue))
+}
+
+/// The pixels for every amount of light, in `SHADES` steps. Faint light as white that's almost clear would
+/// have visible steps, because pictures only have 256 of them, so it's a darker color that covers more.
+fn lamp_shades(hue: f32) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..SHADES + 1 {
+        let l = i.to_f32() / SHADES.to_f32()
+        let (red, green, blue) = lamp_color(l, hue)
+        // Windows mixes colors as light does, where half as bright to the eye is much less than half.
+        let real = std.f32.pow(l, 2.2)
+        let body = std.num.clamp(real * 4.0, 0.03, 1.0)
+        let tone = std.f32.pow(body, 1.0 / 2.2) * 255.0
+        for part in [red * tone, green * tone, blue * tone, std.f32.min(1.0, real / body) * 255.0] { out.push(std.f32.round(part).to_u32().to_u8()) }
+    }
+    out
+}
+
+/// Sets a pixel to light `l`.
+fn lay_light(mut px: Vec<u8>, at: u64, l: f32, shades: Vec<u8>) {
+    let from = (std.f32.min(1.0, l) * SHADES.to_f32() + 0.5).to_u64() * 4
+    for i in 0..4u64 { px[at + i] = shades[from + i] }
+}
+
+/// Draws the plate and its light, on nothing. `p` is the size of a point for a bar at full size. It's drawn
+/// again for every step while it grows, so what's the same along a row or column is only worked out once.
+fn shine(b: Beam, shape: Shape, wide: u64, p: f32) -> Vec<u8> {
+    let px = std.Vec.filled<u8>(wide * shape.whole * 4, 0)
+    let shades = lamp_shades(shape.hue.to_f32() / HUE_STEPS)
+    let (half_w, half_h) = (shape.w.to_f32() / 2.0, shape.h.to_f32() / 2.0)
+    let middle = lamp_top(shape).to_f32() + half_h
+    let round = LAMP_ROUND * p
+    // For each column: the distance to the middle, and how bright the plate and the bar's rim are there.
+    let columns: Vec<(f32, f32, f32)> = []
+    for x in 0..(wide + 1) / 2 {
+        let dx = x.to_f32() + 0.5 - wide.to_f32() / 2.0
+        let (u, across) = (dx / half_w, dx / (half_w + 14.0 * p))
+        columns.push((dx, std.f32.exp(0.0 - u * u * 2.2), std.f32.exp(0.0 - across * across)))
+    }
+    for y in 0..shape.whole {
+        let dy = y.to_f32() + 0.5 - middle
+        let v = dy / half_h
+        let edge = rim(shape.whole.to_f32() - y.to_f32() - 0.5, p) * b.rim * 2.0
+        let heart = b.heart * std.f32.exp(0.0 - v * v * 0.35)
+        // Above and below the plate, up to where its corners start.
+        let beside = spilled(b, std.f32.max(0.0, std.f32.abs(dy) - half_h), p)
+        for x in 0..columns.len() {
+            let (dx, bright, under) = columns[x]
+            let straight = 0.0 - dx <= half_w - round
+            let off = if straight { std.f32.max(std.f32.abs(dy) - half_h, 0.0 - dx - half_w) } else { off_box(dx, dy, half_w, half_h, round) }
+            let cover = std.num.clamp(0.5 - off, 0.0, 1.0)
+            let l = if cover < 1.0 { ((if straight { beside } else { spilled(b, std.f32.max(0.0, off), p) }) + edge * under) * (1.0 - cover) } else { 0.0 }
+            if cover > 0.0 {
+                // Frosted glass is never quite even.
+                let grain = ((x * 7919 + y * 104729 + x * y * 31) % 17).to_f32() / 16.0 - 0.5
+                l += cover * (b.plate + heart * bright + grain * 0.010)
+            }
+            lay_light(mut px, (y * wide + x) * 4, l, shades)
+            lay_light(mut px, (y * wide + wide - 1 - x) * 4, l, shades)
+        }
+    }
+    px
+}
+
+fn lamp_top(shape: Shape) -> u64 { (shape.bar - std.num.min(shape.bar, shape.h)) / 2 }
+
+/// How wide the pictures are, with the light on both sides.
+fn lamp_span(shape: Shape, p: f32) -> u64 { shape.w + (SPILL * p).to_u64() * 2 }
+
+/// How far the plate has grown into a sign, from 0 to 1.
+fn grown(s: State, c: Screen) -> f32 { if s.toasts.note.id != 0 && prompt_spot(s, c).1 >= PROMPT_MIN { ease(s.toasts.slide) } else { 0.0 } }
+
+/// The plate's middle, width and height on the bar, in points.
+fn lamp_spot(s: State, c: Screen) -> (f32, f32, f32) {
+    let (x, w) = prompt_spot(s, c)
+    let t = grown(s, c)
+    let small = std.f32.min(scaled(s.prefs, LAMP_W), w - 6.0)
+    (x + w / 2.0, if t > 0.0 { mix(small, sign_w(s, c), t) } else { small }, if t > 0.0 { mix(scaled(s.prefs, LAMP_H), scaled(s.prefs, SIGN_H), t) } else { scaled(s.prefs, LAMP_H) })
+}
+
+fn shape_of(s: State, c: Screen) -> Shape {
+    let (_, w, h) = lamp_spot(s, c)
+    let bar = std.f32.round(bar_h(s.prefs) * c.scale).to_u64()
+    // As even as the bar's height, so there's the same space above and below.
+    let tall = (h * c.scale).to_u64() / 2 * 2 + bar % 2
+    Shape { w: (w * c.scale / 2.0).to_u64() * 2, h: tall, bar, whole: std.f32.round(whole_h(s.prefs, c) * c.scale).to_u64(), hue: std.f32.round(c.lamp.hue * HUE_STEPS).to_u64() }
+}
+
+/// Draws the plate again if its shape or color changed. Returns whether there are new pictures.
+fn refresh_lamp(mut s: State, n: u64, mut w: ui.Window) -> bool needs { ui.WindowHost } {
+    let want = shape_of(s, s.screens[n])
+    if want.w == 0 || want == s.screens[n].lamp.shape { return false }
+    let p = basin_of(s.prefs, s.screens[n]).k * s.screens[n].scale
+    let wide = lamp_span(want, p)
+    s.screens[n].lamp.shape = want
+    // It can't be seen below the sign, so while that changes there's no need for it.
+    let covered = grown(s, s.screens[n]) > 0.0 && s.screens[n].lamp.glow > 0.8
+    s.screens[n].lamp.dim = if covered { w.release_image(s.screens[n].lamp.dim); ui.ImageId.none() } else { w.replace_image(s.screens[n].lamp.dim, shine(dim_beam(), want, wide, p), wide, want.whole) }
+    s.screens[n].lamp.lit = w.replace_image(s.screens[n].lamp.lit, shine(lit_beam(), want, wide, p), wide, want.whole)
+    true
+}
+
+// ---------------------------------------------------------------- how bright
+
+/// It's crimson when OpenCode can't go on without the user.
+fn lamp_calls(a: Ask) -> bool { a.stage is .Waiting || (a.stage is .Failed && !a.seen) }
+
+fn lamp_open(s: State, n: u64) -> bool { s.panel is .Prompt && s.at == n }
+
+/// How bright a screen's lamp should be, `now` in seconds.
+fn lamp_level(s: State, n: u64, now: f64) -> f32 {
+    let base = if s.lamp_at is .Some(k) && k == n { HOVER_LEVEL } else { 0.0 }
+    if lamp_open(s, n) || (s.toasts.note.id != 0 && !s.toasts.leaving) || lamp_calls(s.ask) || (!s.ask.seen && !is_live(s.ask)) { return LIT_LEVEL }
+    if !is_live(s.ask) { return base }
+    if !s.lively || s.screens[n].hidden { return 0.4 }
+    let turn = now / BREATH_S
+    let wave = 0.5 - 0.5 * std.f64.cos((turn - std.f64.floor(turn)) * 6.283185307179586)
+    std.f32.max(base, 0.10 + 0.46 * wave.to_f32())
+}
+
+/// Whether the lamps breathe now, which is slow enough to follow in steps.
+fn breathes(s: State) -> bool { s.lively && is_live(s.ask) && !lamp_calls(s.ask) }
+
+/// Moves the lamps closer to how they should look. True if one changed. Turning on, they swing past their
+/// level for a moment, and they turn off slowly.
+fn glow_lamps(mut s: State, now: f64, dt: f32) -> bool {
+    let moved = false
+    for n in 0..s.screens.len() {
+        let to = lamp_level(s, n, now)
+        let hue_to: f32 = if lamp_calls(s.ask) && !lamp_open(s, n) && grown(s, s.screens[n]) == 0.0 { 1.0 } else { 0.0 }
+        if toward(mut s.screens[n].lamp.hue, hue_to, dt / 0.22) { moved = true }
+        let (glow, pace) = (s.screens[n].lamp.glow, s.screens[n].lamp.pace)
+        if glow == to && pace == 0.0 { continue }
+        if breathes(s) && pace == 0.0 && std.f32.abs(to - glow) < 0.06 {
+            if std.f32.abs(to - glow) >= 0.008 { s.screens[n].lamp.glow = to; moved = true }
+            continue
+        }
+        moved = true
+        if !s.lively || (std.f32.abs(to - glow) < 0.003 && std.f32.abs(pace) < 0.03) { s.screens[n].lamp.glow = to; s.screens[n].lamp.pace = 0.0; continue }
+        let (pull, drag): (f32, f32) = if to > glow || pace > 0.0 { (260.0, 17.0) } else { (70.0, 16.7) }
+        let next = pace + (pull * (to - glow) - drag * pace) * dt
+        s.screens[n].lamp.pace = next
+        s.screens[n].lamp.glow = std.num.clamp(glow + next * dt, 0.0, 1.0)
+    }
+    moved
+}
+
+/// The light of the lamp on the box below, whose text field is `w` by `h` pixels: along its upper edge, and
+/// a little further down.
+fn shine_below(w: u64, h: u64, middle: f32, p: f32) -> Vec<u8> {
+    let px = std.Vec.filled<u8>(w * h * 4, 0)
+    let shades = lamp_shades(0.0)
+    for y in 0..h {
+        let down = 0.15 * std.f32.exp(0.0 - y.to_f32() / (15.0 * p)) + if y.to_f32() < p { 0.42f32 } else { 0.0f32 }
+        for x in 0..w {
+            let across = (x.to_f32() + 0.5 - middle) / (170.0 * p)
+            lay_light(mut px, (y * w + x) * 4, down * std.f32.exp(0.0 - across * across), shades)
+        }
+    }
+    px
+}
+/// Draws that light once for the open box. Returns whether it did.
+fn refresh_light(mut s: State, mut w: ui.Window) -> bool needs { ui.WindowHost } {
+    if !s.prompt.light.is_none() { return false }
+    let c = s.screens[s.at]
+    let (x, _, wide, _) = prompt_frame(s)
+    let (middle, _, _) = lamp_spot(s, c)
+    let (pw, ph) = ((wide * c.scale).to_u64(), (FIELD_H * c.scale).to_u64())
+    s.prompt.light = w.replace_image(ui.ImageId.none(), shine_below(pw, ph, (c.left + middle - x) * c.scale, c.scale), pw, ph)
+    true
+}
+
+// ---------------------------------------------------------------- drawing
+
+/// The plate, behind what's on the bar.
+fn draw_lamp(s: State, c: Screen, mut v: ui.View<Msg>) {
+    if c.lamp.lit.is_none() { return }
+    let shape = c.lamp.shape
+    let wide = lamp_span(shape, basin_of(s.prefs, c).k * c.scale)
+    let (middle, _, _) = lamp_spot(s, c)
+    let left = std.f32.round(middle * c.scale) - wide.to_f32() / 2.0
+    let size = ui.Size { w: wide.to_f32() / c.scale, h: shape.whole.to_f32() / c.scale }
+    v.row("lamp", ui.Box { h: .Fill }) { mut v =>
+        v.spacer("to", .Fixed(left / c.scale), .Fixed(1.0))
+        v.stack("plate", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h) }) { mut v =>
+            if !c.lamp.dim.is_none() { v.image("dim", size, c.lamp.dim) }
+            if c.lamp.glow > 0.0 { v.image_styled("lit", size, c.lamp.lit, v.style(ui.Style { opacity: c.lamp.glow })) }
+        }
+    }
+}
+
+/// What can be clicked, and the letters on the sign. It's as high as the bar, so the edge of the screen works
+/// too.
+fn draw_lamp_button(s: State, n: u64, room: f32, mut v: ui.View<Msg>) {
+    let c = s.screens[n]
+    let (_, w, _) = lamp_spot(s, c)
+    let t = grown(s, c)
+    v.row("prompt", ui.Box { w: .Fixed(room), h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.row("lamp", ui.Box { w: .Fixed(std.f32.min(room, w + scaled(s.prefs, 20))), h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            // They appear once the plate is almost as wide as they are.
+            if t > 0.95 { draw_sign(s, sign_w(s, c), (t - 0.95) * 20.0, mut v) }
+        }
+        v.on_click(if t > 0.5 { .OpenNote(s.toasts.note.id) } else { .ClickPrompt })
+        v.on_input { move e =>
+            match e.kind {
+                .Move => if s.lamp_at is .Some(k) && k == n { .Pass } else { .Send(.OverLamp(.Some(n))) }
+                .Leave => .Send(.OverLamp(.None))
+                _ => .Pass
+            }
+        }
+    }
+}

@@ -1,11 +1,19 @@
-/// The box in the middle of the bar, and the panel that opens over it. Type to open an app, or to ask
-/// OpenCode something and read the answer.
+/// The box that floats below the bar while the lamp is on. Type to open an app, or to ask OpenCode something
+/// and read the answer.
 namespace bar
 
 const HINT: str = "Open an app or ask OpenCode"
+/// The space kept for the lamp in the middle of the bar, which a notification can fill.
 const PROMPT_W: i64 = 520
 const PROMPT_MIN: f32 = 160.0
-/// The same as Windows gives the panel's window.
+const SPOT_MIN: i64 = 320
+/// The box's width, the height of its text field and the size of the letters there.
+const SEARCH_W: f32 = 600.0
+const FIELD_H: f32 = 48.0
+const FIELD_PT: f32 = 15.0
+/// How far it floats below the bar.
+const FLOAT_GAP: f32 = 12.0
+/// The same as Windows gives the box's window.
 const PROMPT_RADIUS: f32 = 8.0
 /// Room for the caret before the hint.
 const CARET_W: f32 = 4.0
@@ -22,7 +30,7 @@ const LAUNCH_ICON: f32 = 18.0
 /// How far to scroll per line, in points. A wheel notch is 24.
 const SCROLL_STEP: f32 = 8.0
 /// Letters in a row of the panel, next to its icon.
-const ROW_COLS: u64 = 64
+const ROW_COLS: u64 = 75
 
 /// An installed app. `uses` is how much it's opened, counting recent weeks more.
 struct Launch {
@@ -50,9 +58,13 @@ struct Prompt {
     /// Restart and shut down need a second press.
     armed: Option<Power> = .None
     past: Vec<Past> = []
+    /// Lists them while nothing is typed.
+    recent: bool = false
     /// Where questions can be asked, and the one picked.
     folders: Vec<str> = []
     folder: str = ""
+    /// The lamp's light on the box.
+    light: ui.ImageId = ui.ImageId.none()
     /// Shows the answer instead of the list. What's typed is then a reply.
     talking: bool = false
     /// The first line of the answer in view, and how far the wheel has turned toward the next.
@@ -100,12 +112,14 @@ fn match_of(name: str, query: str) -> i64 {
     1
 }
 
-/// Fills `hits`. Enter takes the first one, so a question only comes first when no app matches.
+/// Fills `hits`. Enter takes the first one, so a question only comes first when no app matches. With nothing
+/// typed there's only a question that wants attention, until the recent sessions are asked for.
 fn find_hits(mut p: Prompt, a: Ask) {
     p.hits = []
     p.at = .None
     if p.query.trim().is_empty() {
-        if !(a.stage is .None) { p.hits.push(.Current) }
+        if !(a.stage is .None) && (p.recent || wants_look(a)) { p.hits.push(.Current) }
+        if !p.recent { return }
         for i in 0..p.past.len() { if p.past[i].id != a.id && p.hits.len() < PAST_SHOWN { p.hits.push(.Past(i)) } }
         return
     }
@@ -254,48 +268,45 @@ fn hit_note(p: Prompt, a: Ask, h: Hit) -> str {
 /// Where the apps end, in points from the bar's left edge.
 fn apps_end(s: State) -> f32 { apps_x(s.prefs) + cell_w(s.prefs) * s.apps.len().to_f32() + scaled(s.prefs, 16) }
 
-/// The box's left edge and width on the bar: in the middle, unless the apps need that space. With no
-/// space left it's a button.
+/// The left edge and width of the space for the lamp: evenly around the middle, unless the apps leave less than
+/// `SPOT_MIN` there. If there's too little anywhere, it's as wide as a button.
 fn prompt_spot(s: State, c: Screen) -> (f32, f32) {
     let left = apps_end(s)
     let right = c.width - RIGHT_W * text_pt(s.prefs) / 12.0 - scaled(s.prefs, 38) - end_w(s.prefs)
+    let half = std.f32.min(c.width / 2.0 - left, right - c.width / 2.0)
+    if half * 2.0 >= scaled(s.prefs, SPOT_MIN) { let w = std.f32.min(scaled(s.prefs, PROMPT_W), std.f32.floor(half) * 2.0); return ((c.width - w) / 2.0, w) }
     let w = std.num.min(scaled(s.prefs, PROMPT_W), right - left)
     if w < PROMPT_MIN { return (left, cell_w(s.prefs)) }
     (std.f32.floor(std.num.clamp((c.width - w) / 2.0, left, right - w)), w)
 }
 
-/// The space above and below the box, and its height, on whole pixels. The line at the bar's bottom
-/// edge isn't part of the space.
-fn prompt_inset(p: Prefs, c: Screen) -> f32 { std.f32.floor(scaled(p, 12) / 2.0 * c.scale) / c.scale }
-fn prompt_h(p: Prefs, c: Screen) -> f32 { bar_h(p) - prompt_inset(p, c) * 2.0 }
-
-/// The panel covers the box, so typing happens in the same place.
-fn prompt_frame(s: State) -> (f32, f32, f32) {
+/// The box's left and top edge, width and height: below the lamp, without touching the bar.
+fn prompt_frame(s: State) -> (f32, f32, f32, f32) {
     let c = s.screens[s.at]
     let (x, w) = prompt_spot(s, c)
-    let wide = std.num.max(w, PROMPT_W.to_f32())
-    (c.left + std.num.max(0.0, std.num.min(x, c.width - wide)), wide, prompt_h(s.prefs, c) + prompt_body(s))
+    let wide = std.f32.min(SEARCH_W, c.width - 8.0)
+    let left = std.f32.round(std.num.clamp(x + (w - wide) / 2.0, 4.0, c.width - wide - 4.0))
+    (c.left + left, c.top + whole_h(s.prefs, c) + FLOAT_GAP, wide, FIELD_H + prompt_body(s))
 }
-
 /// Letters across the answer.
-fn reply_cols() -> u64 { ((PROMPT_W.to_f32() - POPUP_PAD * 2.0 - 30.0) / (12.0 * LETTER)).to_u64() }
+fn reply_cols() -> u64 { ((SEARCH_W - POPUP_PAD * 2.0 - 30.0) / (12.0 * LETTER)).to_u64() }
 
-/// The panel's height below the box.
+/// The height of what's below the text field, with the line between them.
 fn prompt_body(s: State) -> f32 {
     if !s.prompt.talking {
-        if s.prompt.hits.is_empty() { return 1.0 }
-        return POPUP_PAD * 2.0 + ROW_H * (s.prompt.hits.len() + if has_heading(s.prompt) { 1 } else { 0 }).to_f32()
+        if s.prompt.hits.is_empty() { return 0.0 }
+        return 1.0 + POPUP_PAD * 2.0 + ROW_H * (s.prompt.hits.len() + if has_heading(s.prompt) { 1 } else { 0 }).to_f32()
     }
     let a = s.ask
     let (lines, _) = talk_lines(a)
     let rows = std.num.min(lines.len(), talk_rows(a))
-    let h = POPUP_PAD * 2.0 + ROW_H * 2.0 + 9.0 + choices_h(talk_choices(s.prompt, a))
+    let h = 1.0 + POPUP_PAD * 2.0 + ROW_H * 2.0 + 9.0 + choices_h(talk_choices(s.prompt, a))
     if rows > 0 { h += LINE_H * rows.to_f32() + 10.0 }
     if !note_of_ask(a).is_empty() { h += LINE_H * note_lines(a).len().to_f32() + 10.0 }
     h
 }
 
-fn has_heading(p: Prompt) -> bool { p.query.trim().is_empty() && !p.hits.is_empty() }
+fn has_heading(p: Prompt) -> bool { p.recent && p.query.trim().is_empty() && !p.hits.is_empty() }
 
 /// Said below the answer until it's finished, or if it went wrong.
 fn note_of_ask(a: Ask) -> str {
@@ -309,7 +320,7 @@ fn note_of_ask(a: Ask) -> str {
 
 fn note_lines(a: Ask) -> Vec<Line> { lay_out(note_of_ask(a), reply_cols()) }
 
-fn prompt_id() -> ui.Id { ui.key("panel").child("search").child("box").child("q") }
+fn prompt_id() -> ui.Id { ui.key("panel").child("content").child("search").child("box").child("q") }
 
 // ---------------------------------------------------------------- drawing
 
@@ -318,43 +329,6 @@ fn draw_rule(key: str, h: f32, mut v: ui.View<Msg>) {
     v.col(key, ui.Box { h: .Fixed(h), justify: .Center }) { mut v => v.rect("rule", ui.Box { h: .Fixed(1.0), style: rule }) }
 }
 
-/// The box while it's closed. It also says how a question is getting on, and shows new notifications,
-/// which push the rest down and out of the box.
-fn draw_prompt_box(s: State, c: Screen, w: f32, mut v: ui.View<Msg>) {
-    let a = s.ask
-    let news = wants_look(a)
-    let noted = s.toasts.slide > 0.0 && w >= PROMPT_MIN
-    let loud = !noted && (a.stage is .Waiting || (news && !is_live(a)))
-    let cell = v.style(ui.Style {
-        bg: .Some(ui.Color.from_rgb(if loud { 0x2a0b13 } else if noted { 0x1b1b1f } else { 0x141417 }, 1.0)), hover_bg: .Some(ui.Color.from_rgb(if loud { 0x3a0f1a } else if noted { 0x222227 } else { 0x1c1c20 }, 1.0))
-        border: .Some(ui.Color.from_rgb(if loud { 0x74182b } else if noted { 0x4a4a52 } else { 0x2e2e33 }, 1.0)), border_w: 1.0
-        corners: .Rounded, radius: PROMPT_RADIUS, clip_children: true
-    })
-    // The mark blinks like a cursor while OpenCode works.
-    let mark = v.style(ui.Style { color: .Some(if is_live(a) && s.pulse % 4 > 1 { ui.Color.from_rgb(0x561220, 1.0) } else { ink() }), font: bar_font(s.prefs) })
-    let text = v.style(ui.Style { color: .Some(if news { white() } else { quiet() }), font: bar_font(s.prefs) })
-    let faint = v.style(ui.Style { color: .Some(quiet()), font: bar_font(s.prefs) })
-    let pad = scaled(s.prefs, 12)
-    let h = prompt_h(s.prefs, c) - 2.0
-    v.col("prompt", ui.Box { w: .Fixed(w), h: .Fixed(prompt_h(s.prefs, c)), style: cell }) { mut v =>
-        if noted { draw_toast(s, c.news, w - 2.0, h * ease(s.toasts.slide), mut v) }
-        v.row("ask", ui.Box { h: .Fixed(h), align: .Center, gap: pad, pad: ui.Insets.xy(pad - 1.0, 0.0) }) { mut v =>
-            v.text("mark", ">", mark)
-            if w >= PROMPT_MIN {
-                let cols = ((w - pad * 3.0) / (text_pt(s.prefs) * LETTER)).to_u64() - 1
-                if news {
-                    let label = stage_label(a)
-                    let about = if need_at(a) is .Some(i) { need_label(a.needs[i]) } else { a.question.clone() }
-                    v.text("stage", label, text)
-                    v.text("question", clip(about, std.num.max(cols, label.len() + 8) - label.len() - 2), faint)
-                } else {
-                    v.text("hint", clip(HINT, cols), text)
-                }
-            }
-        }
-    }
-    v.on_click(if noted && s.toasts.slide > 0.5 { .OpenNote(s.toasts.note.id) } else { .ClickPrompt })
-}
 fn draw_hit_icon(p: Prompt, a: Ask, h: Hit, mut v: ui.View<Msg>) {
     let glyph = v.style(ui.Style { color: .Some(quiet()), font: ui.Font.sized(14.0, GLYPHS) })
     let mark = v.style(ui.Style { color: .Some(ink()), font: ui.Font.sized(13.0, ui.FACE_MONO) })
@@ -480,22 +454,28 @@ fn draw_prompt_panel(s: State, mut v: ui.View<Msg>) {
     v.key(.Down, none, .Step(1))
     v.key(.PageUp, none, .Step(-(REPLY_ROWS.to_i64() - 2)))
     v.key(.PageDown, none, .Step(REPLY_ROWS.to_i64() - 2))
-    let mark = v.style(ui.Style { color: .Some(ink()), font: bar_font(s.prefs) })
     // The field paints its own hint right under the caret, so that one is clear and another is drawn.
     let clear = ui.Color.from_rgb(0x0e0e10, 0.0)
-    let field = v.style(ui.Style { color: .Some(if p.query.is_empty() { clear } else { white() }), bg: .Some(clear), caret_ink: .Some(ink()), font: bar_font(s.prefs), corners: .Sharp, pad: ui.Insets.xy(0.0, 0.0) })
-    let faint = v.style(ui.Style { color: .Some(quiet()), font: bar_font(s.prefs) })
+    let font = ui.Font.sized(FIELD_PT, ui.FACE_MONO)
+    let field = v.style(ui.Style { color: .Some(if p.query.is_empty() { clear } else { white() }), bg: .Some(clear), caret_ink: .Some(white()), font, corners: .Sharp, pad: ui.Insets.xy(0.0, 0.0) })
+    let faint = v.style(ui.Style { color: .Some(quiet()), font })
     let hint = if p.talking { talk_hint(s.ask) } else { HINT }
-    let pad = scaled(s.prefs, 12)
-    let across = prompt_h(s.prefs, s.screens[s.at])
-    let tall = std.num.min(text_pt(s.prefs) + 7.0, across - 2.0)
-    v.row("search", ui.Box { h: .Fixed(across), align: .Center, gap: pad - CARET_W, pad: ui.Insets.xy(pad, 0.0) }) { mut v =>
-        v.text("mark", ">", mark)
-        v.stack("box", ui.Box { h: .Fixed(tall) }) { mut v =>
+    let tall = FIELD_PT + 7.0
+    // The text starts right above the icons in the list.
+    let side = POPUP_PAD + 10.0
+    v.row("search", ui.Box { h: .Fixed(FIELD_H), align: .Center, pad: ui.Insets { left: side - CARET_W, top: 0.0, right: POPUP_PAD, bottom: 0.0 } }) { mut v =>
+        v.stack("box", ui.Box { w: .Fill, h: .Fixed(tall) }) { mut v =>
             v.row("hint", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(CARET_W, 0.0) }) { mut v => if p.query.is_empty() { v.text("text", hint, faint) } }
             v.field("q", hint, p.query, ui.FieldSpec { h: .Fixed(tall), style: field }) { move text => .Query(move text) }
         }
+        if !p.talking && p.query.is_empty() && !p.past.is_empty() {
+            let button = v.style(ui.Style { hover_bg: .Some(ui.Color.from_rgb(0x1c1c20, 1.0)), corners: .Rounded, radius: 6.0 })
+            let glyph = v.style(ui.Style { color: .Some(if p.recent { white() } else { ui.Color.from_rgb(0x6a6a70, 1.0) }), hover_color: .Some(white()), inherit_hover: true, font: ui.Font.sized(14.0, GLYPHS) })
+            v.row("recent", ui.Box { w: .Fixed(FIELD_H - POPUP_PAD * 2.0), h: .Fixed(FIELD_H - POPUP_PAD * 2.0), align: .Center, justify: .Center, style: button }) { mut v => v.text("g", "\u{E81C}", glyph) }
+            v.on_click(.Recent)
+        }
     }
     if !p.talking && p.hits.is_empty() { return }
+    draw_rule("under", 1.0, mut v)
     v.col("body", ui.Box { h: .Fill, pad: ui.Insets.all(POPUP_PAD) }) { mut v => if p.talking { draw_talk(p, s.ask, mut v) } else { draw_hits(p, s.ask, mut v) } }
 }

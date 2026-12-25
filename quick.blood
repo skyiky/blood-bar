@@ -117,7 +117,7 @@ fn quick_height(s: State) -> f32 {
     POPUP_PAD * 2.0 + ROW_H * rows.to_f32() + 9.0 * 2.0
 }
 
-fn password_id() -> ui.Id { ui.key("panel").child("join").child("password") }
+fn password_id() -> ui.Id { ui.key("panel").child("content").child("join").child("password") }
 
 fn signal_glyph(signal: i64) -> str {
     let n = bars_of(signal)

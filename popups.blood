@@ -39,7 +39,7 @@ fn watch_pointer(mut s: State) needs { Win, Native } {
     // A slider can be dragged past the edge of the panel, and an app's menu takes its own clicks and Esc.
     let closes = if follow_menu(mut s, at, menu) { 0u32 } else if s.sliding { PRESSED_ESC } else { PRESSED_ELSEWHERE | PRESSED_ESC }
     if at & closes != 0 { hide(mut s); s.hover_done = true }
-    if at & OVER_BAR == 0 { s.hover = .None }
+    if at & OVER_BAR == 0 { s.hover = .None; s.lamp_at = .None }
     s.toasts.near = at & OVER_POPUP != 0
 
     if s.hover is .Some(i) && !s.hover_done && s.drag is .None && !s.popup_stays {
@@ -47,7 +47,7 @@ fn watch_pointer(mut s: State) needs { Win, Native } {
         if s.hover_ticks >= HOVER_TICKS || !(s.popup is .None) { show_app(mut s, i) }
     }
     if !(s.popup is .None) && !s.popup_stays {
-        // Without space in the box, a notification's card is all there is of it.
+        // Without space on the bar, a notification's card is all there is of it.
         let near = at & OVER_POPUP != 0 || s.hover is .Some(_) || (s.popup is .Note && (over_box(s) || !has_room(s, s.at)))
         s.away_ticks = if near { 0 } else { s.away_ticks + 1 }
         if s.away_ticks >= AWAY_TICKS { hide(mut s) }

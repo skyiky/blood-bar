@@ -92,8 +92,9 @@ fn play_step(mut s: State, mut r: ui.app.Runner<Pane, Msg>, line: str) -> bool n
             let about = if need_at(s.ask) is .Some(i) { "${text_line(need_lines(s.ask.needs[i], reply_cols()))} [${s.ask.needs.len()}]" } else { "" }
             std.sys.Stdio.eprintln("$rest: ${stage_label(s.ask)} | typed '${s.prompt.query}' | chosen ${if s.prompt.at is .Some(k) { "$k" } else { "none" }} | $about | ${s.ask.reply}${s.ask.error}")
         }
-        "shot" => {
-            let pane: Pane = if !(s.panel is .None) { .Panel } else if !(s.popup is .None) { .Popup } else { .Bar(s.over) }
+        // Of what's open, or of the bar. With `lamp` it's always the bar.
+        "shot" | "lamp" => {
+            let pane: Pane = if what == "lamp" { .Bar(s.over) } else if !(s.panel is .None) { .Panel } else if !(s.popup is .None) { .Popup } else { .Bar(s.over) }
             let ok = false
             let _ = r.with_window(pane) { mut w => ok = w.screenshot("${s.dir}\\$rest.png") }
             if !ok { std.sys.Stdio.eprintln("no picture for $rest") }
@@ -132,8 +133,8 @@ fn run_script() -> u8 needs { Win, Native, std.sys.Fs, std.sys.Env, std.sys.Stdi
         // Without looking at Windows, whose apps and pointer have nothing to do with this.
         if msg is .Tick { s.pulse += 1; watch_toast(mut s, if busy(s) { BUSY_MS } else { IDLE_MS }, false) } else { update(mut s, msg, mut cmds) }
     }) {
-        // Anything but 0 says that it's open.
-        s.panel_hwnd = if s.panel is .None { 0 } else { 1 }
+        // Anything but 0 says that it's open. `renew` notices when it closed.
+        if !(s.panel is .None) { s.panel_hwnd = 1 }
         renew(mut s, mut r)
         if ticks == s.pulse { continue }
         ticks = s.pulse
