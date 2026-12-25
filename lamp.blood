@@ -1,18 +1,20 @@
-/// The light in the middle of the bar: a frosted plate that's lit from behind, set into the dark glass. A
-/// little light leaks out around it. It's dim until it's used or has something to say. For a notification it
-/// grows into a sign.
+/// The light in the middle of the bar: a frosted plate that's lit from behind, set into the dark glass. It's
+/// dark until it's used or has something to say. Then some of its light spills onto the glass around it. For a
+/// notification it grows into a sign.
 namespace bar
 
 /// Its size and that of the sign, in points for a bar at full size.
-const LAMP_W: i64 = 168
-const LAMP_H: i64 = 12
+const LAMP_W: i64 = 240
+const LAMP_H: i64 = 15
 const SIGN_H: i64 = 26
-const LAMP_ROUND: f32 = 3.0
+const LAMP_ROUND: f32 = 1.5
 /// How far its light reaches.
 const SPILL: f32 = 34.0
 /// How bright it stays while it's on. What's left above that is for the moment it turns on.
 const LIT_LEVEL: f32 = 0.90
-const HOVER_LEVEL: f32 = 0.22
+const HOVER_LEVEL: f32 = 0.09
+/// How fast it goes out: at this rate per second. It's dark after about a fifth of a second.
+const FADE_RATE: f32 = 28.0
 /// Steps from white to crimson, and from dark to bright.
 const HUE_STEPS: f32 = 16.0
 const SHADES: u64 = 1023
@@ -39,13 +41,14 @@ struct Lamp {
 /// In pixels, apart from the hue, which is counted in steps.
 @derive(Copy, Eq) struct Shape { w: u64 = 0, h: u64 = 0, bar: u64 = 0, whole: u64 = 0, hue: u64 = 0 }
 
-/// How much light there is, from 0 to 1: on the plate's edge, how much more in its middle, in the gap around
-/// it, on the glass close by and further away, and on the bar's rim below.
-@derive(Copy) struct Beam { plate: f32, heart: f32, gap: f32, near: f32, wide: f32, rim: f32 }
+/// How much light there is, from 0 to 1: on the plate's edge, how much more in its middle, on the glass close
+/// by and further away, and on the bar's rim below.
+@derive(Copy) struct Beam { plate: f32, heart: f32, near: f32, wide: f32, rim: f32 }
 
-/// The gap is brighter than the plate while it's dim, so the light seems to be behind it.
-fn dim_beam() -> Beam { Beam { plate: 0.23, heart: 0.12, gap: 0.37, near: 0.27, wide: 0.10, rim: 0.10 } }
-fn lit_beam() -> Beam { Beam { plate: 0.96, heart: 0.06, gap: 1.0, near: 0.58, wide: 0.40, rim: 0.50 } }
+/// Next to the plate the light is never brighter than on it, which would look like a border.
+fn dim_beam() -> Beam { Beam { plate: 0.105, heart: 0.07, near: 0.04, wide: 0.02, rim: 0.0 } }
+fn lit_beam() -> Beam { Beam { plate: 0.96, heart: 0.06, near: 0.54, wide: 0.40, rim: 0.50 } }
+
 /// Where a pixel is compared to a rounded box around the middle: above 0 outside of it.
 fn off_box(x: f32, y: f32, half_w: f32, half_h: f32, round: f32) -> f32 {
     let (dx, dy) = (std.f32.abs(x) - half_w + round, std.f32.abs(y) - half_h + round)
@@ -56,8 +59,7 @@ fn off_box(x: f32, y: f32, half_w: f32, half_h: f32, round: f32) -> f32 {
 /// The light on the glass outside of the plate, at this distance from it.
 fn spilled(b: Beam, off: f32, p: f32) -> f32 {
     let left = std.f32.max(0.0, 1.0 - off / (SPILL * p))
-    let gap = b.gap * bump(off, 0.7 * p, 0.8 * p)
-    std.f32.max(gap, (b.near * std.f32.exp(0.0 - off / (3.0 * p)) + b.wide * std.f32.exp(0.0 - off / (12.0 * p))) * left * left)
+    (b.near * std.f32.exp(0.0 - off / (3.0 * p)) + b.wide * std.f32.exp(0.0 - off / (12.0 * p))) * left * left
 }
 
 /// The color of light `l`. Red gets paler where it's brighter, like a real lamp.
@@ -188,7 +190,7 @@ fn lamp_level(s: State, n: u64, now: f64) -> f32 {
 fn breathes(s: State) -> bool { s.lively && is_live(s.ask) && !lamp_calls(s.ask) }
 
 /// Moves the lamps closer to how they should look. True if one changed. Turning on, they swing past their
-/// level for a moment, and they turn off slowly.
+/// level for a moment. Turning off, they just fade.
 fn glow_lamps(mut s: State, now: f64, dt: f32) -> bool {
     let moved = false
     for n in 0..s.screens.len() {
@@ -203,8 +205,8 @@ fn glow_lamps(mut s: State, now: f64, dt: f32) -> bool {
         }
         moved = true
         if !s.lively || (std.f32.abs(to - glow) < 0.003 && std.f32.abs(pace) < 0.03) { s.screens[n].lamp.glow = to; s.screens[n].lamp.pace = 0.0; continue }
-        let (pull, drag): (f32, f32) = if to > glow || pace > 0.0 { (260.0, 17.0) } else { (70.0, 16.7) }
-        let next = pace + (pull * (to - glow) - drag * pace) * dt
+        if to < glow && pace <= 0.0 { s.screens[n].lamp.glow = to + (glow - to) * std.f32.exp(0.0 - FADE_RATE * dt); s.screens[n].lamp.pace = 0.0; continue }
+        let next = pace + (260.0 * (to - glow) - 17.0 * pace) * dt
         s.screens[n].lamp.pace = next
         s.screens[n].lamp.glow = std.num.clamp(glow + next * dt, 0.0, 1.0)
     }

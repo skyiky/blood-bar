@@ -32,7 +32,7 @@ Every screen has a bar with all apps, whichever screen their windows are on. It 
 
 ## The lamp and its box
 
-The lamp in the middle is dim until you click it or press the Windows key. Then it lights up, and a box to type in appears below the bar.
+The lamp in the middle is dark until you click it or press the Windows key. Then it lights up, and a box to type in appears below the bar.
 
 Type an app's name, a word in it or its initials, and press Enter to open it. When no app matches, Enter asks OpenCode instead. Ctrl+Enter always asks. The list also searches your files and the web, and typing `lock`, `sleep`, `restart` or `shut down` does that. The last two need a second Enter.
 
@@ -40,7 +40,7 @@ The answer appears under the box as it's written. Type again to reply, or press 
 
 | Lamp | Meaning |
 | --- | --- |
-| Dim | Nothing is waiting |
+| Dark | Nothing is waiting |
 | Breathes slowly | OpenCode is working |
 | Stays bright | The answer is ready |
 | Crimson | OpenCode needs you, or something went wrong |

@@ -470,7 +470,7 @@ test "the lamp has even space above and below, and the box floats below the bar"
 /// How much of what's behind it a pixel covers, and how bright its red part is.
 fn lamp_at(px: Vec<u8>, wide: u64, x: u64, y: u64) -> (u8, u8) { (px[(y * wide + x) * 4 + 3], px[(y * wide + x) * 4]) }
 
-test "light seeps out around the lamp and fades away" {
+test "light spills around the lamp, but there's no line around it" {
     let shape = Shape { w: 252, h: 18, bar: 66, whole: 71 }
     let wide = lamp_span(shape, 1.5)
     let (dim, lit) = (shine(dim_beam(), shape, wide, 1.5), shine(lit_beam(), shape, wide, 1.5))
@@ -486,9 +486,10 @@ test "light seeps out around the lamp and fades away" {
         last = light
     }
     assert last > 0 && lamp_at(lit, wide, 0, top + 9).0 == 0 && lamp_at(lit, wide, wide - 1, top + 9).0 == 0
+    for b in [dim_beam(), lit_beam()] { assert b.near + b.wide <= b.plate }
 }
 
-test "the lamp lights up at once, and goes out slowly" {
+test "the lamp flares up when it's used, and fades quickly after" {
     let s = State { at: 0 }
     assert lamp_level(s, 0, 0.0) == 0.0 && !glow_lamps(mut s, 0.0, 0.016)
     s.lamp_at = .Some(0)
@@ -499,9 +500,9 @@ test "the lamp lights up at once, and goes out slowly" {
     assert s.screens[0].lamp.glow == LIT_LEVEL && brightest > LIT_LEVEL && brightest <= 1.0
     s.panel = .None
     s.lamp_at = .None
-    let (down, half): (u64, u64) = (0, 0)
-    while glow_lamps(mut s, 0.0, 0.016) { down += 1; if s.screens[0].lamp.glow > LIT_LEVEL / 2.0 { half = down }; assert down < 200 }
-    assert s.screens[0].lamp.glow == 0.0 && half > 5
+    let (down, last): (u64, f32) = (0, LIT_LEVEL)
+    while glow_lamps(mut s, 0.0, 0.016) { down += 1; assert s.screens[0].lamp.glow < last && down < 25; last = s.screens[0].lamp.glow }
+    assert s.screens[0].lamp.glow == 0.0 && down > 8
 }
 
 test "the lamp shows how a question is getting on" {
