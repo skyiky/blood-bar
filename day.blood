@@ -1,0 +1,366 @@
+/// The panel behind the clock: a calendar, and the notifications Windows collected.
+namespace bar
+
+const DAY_W: f32 = 340.0
+const DAY_TITLE_H: f32 = 40.0
+const WEEKDAYS_H: f32 = 22.0
+const WEEK_H: f32 = 26.0
+/// Always as many as the longest month needs, so the panel doesn't change its height with the month.
+const WEEKS: u64 = 6
+const NOTE_ROW_H: f32 = 20.0
+const NOTE_ROWS: u64 = 16
+/// The most lines of a notification's text.
+const NOTE_LINES: u64 = 3
+/// Where the text of a notification starts, right of its app's icon.
+const NOTE_LEFT: f32 = 38.0
+
+@derive(Copy, Eq) struct Date { year: i64 = 2026, month: i64 = 1, day: i64 = 1 }
+
+/// `at` grows with time. `app` is the ID that Windows groups taskbar buttons by.
+struct Note { id: i64, at: i64 = 0, date: Date = Date {}, time: str = "", app: str = "", name: str = "", title: str = "", body: str = "" }
+
+/// The picture of an app that sent something. It's gone when the panel closes.
+struct NoteIcon { app: str, icon: ui.ImageId = ui.ImageId.none() }
+
+struct Day {
+    today: Date = Date {}
+    /// The first day of the month shown.
+    month: Date = Date {}
+    /// The day weeks start with, where 0 is Sunday.
+    start: i64 = 0
+    /// What the list was last read from.
+    text: str = ""
+    /// The newest one first.
+    notes: Vec<Note> = []
+    denied: bool = false
+    /// Do not disturb, or none if Windows doesn't tell.
+    quiet: Option<bool> = .None
+    /// The newest notification there was when the panel was last open.
+    seen: i64 = 0
+    /// The first row shown.
+    top: u64 = 0
+    icons: Vec<NoteIcon> = []
+}
+
+// ---------------------------------------------------------------- dates
+
+/// Days since 1970-01-01.
+fn day_number(d: Date) -> i64 {
+    // Years that start in March have their leap day at the end.
+    let y = if d.month <= 2 { d.year - 1 } else { d.year }
+    let era = y / 400
+    let of_era = y - era * 400
+    let of_year = (153 * ((d.month + 9) % 12) + 2) / 5 + d.day - 1
+    era * 146097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year - 719468
+}
+
+fn date_of(number: i64) -> Date {
+    let n = number + 719468
+    let era = n / 146097
+    let of_era = n - era * 146097
+    let years = (of_era - of_era / 1460 + of_era / 36524 - of_era / 146096) / 365
+    let of_year = of_era - (365 * years + years / 4 - years / 100)
+    let m = (5 * of_year + 2) / 153
+    let month = if m < 10 { m + 3 } else { m - 9 }
+    Date { year: years + era * 400 + if month <= 2 { 1 } else { 0 }, month, day: of_year - (153 * m + 2) / 5 + 1 }
+}
+
+/// 0 is Sunday.
+fn weekday_of(d: Date) -> i64 { (day_number(d) + 4) % 7 }
+
+fn weekday_name(n: i64) -> str { ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"][(n % 7).to_u64()].clone() }
+fn month_name(n: i64) -> str {
+    ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"][(n - 1).to_u64()].clone()
+}
+
+/// The first of the month `by` months after `d`.
+fn month_after(d: Date, by: i64) -> Date {
+    let n = d.year * 12 + d.month - 1 + by
+    Date { year: n / 12, month: n % 12 + 1, day: 1 }
+}
+
+/// The first day on the calendar's page, which often belongs to the month before.
+fn page_start(d: Day) -> i64 { day_number(d.month) - (weekday_of(d.month) - d.start + 7) % 7 }
+
+fn age_label(n: Note, today: Date) -> str {
+    let days = day_number(today) - day_number(n.date)
+    if days <= 0 { n.time.clone() } else if days == 1 { "yesterday" } else { "${month_name(n.date.month)[0..3]} ${n.date.day}" }
+}
+
+// ---------------------------------------------------------------- notifications
+
+fn read_date(text: str) -> Date {
+    let part = text.split("-")
+    if part.len() != 3 { return Date {} }
+    Date { year: std.num.parse_i64(part[0]) ?? 2026, month: std.num.clamp(std.num.parse_i64(part[1]) ?? 1, 1, 12), day: std.num.parse_i64(part[2]) ?? 1 }
+}
+
+/// Takes in the list from `bar_notes_list`. Returns whether anything changed.
+fn take_notes(mut d: Day, text: str) -> bool {
+    if text.is_empty() || text == d.text { return false }
+    d.text = text.clone()
+    d.notes = []
+    let first = true
+    for line in text.split("\n") {
+        let part = line.split("\t")
+        if first {
+            first = false
+            d.denied = part[0] != "allowed"
+            let on = if part.len() > 1 { part[1].clone() } else { "" }
+            d.quiet = if on == "1" { .Some(true) } else if on == "0" { .Some(false) } else { .None }
+            continue
+        }
+        if part.len() < 7 { continue }
+        let said = part[6].split("\u{0B}")
+        let body = ""
+        for i in 1..said.len() { if !said[i].trim().is_empty() { if !body.is_empty() { body.push("\n") }; body.push(said[i].trim()) } }
+        d.notes.push(Note {
+            id: std.num.parse_i64(part[0]) ?? 0, at: std.num.parse_i64(part[1]) ?? 0, date: read_date(part[2]), time: part[3].clone()
+            app: part[4].clone(), name: if part[5].is_empty() { "Unknown app" } else { part[5].clone() }, title: said[0].trim().clone(), body: move body
+        })
+    }
+    d.notes.sort_by { a, b => order_of_ints(b.at, a.at) }
+    scroll_notes(mut d, 0)
+    true
+}
+
+fn newest(d: Day) -> i64 { if d.notes.is_empty() { 0 } else { d.notes[0].at } }
+
+/// Something arrived since the panel was last open.
+fn has_news(d: Day) -> bool { newest(d) > d.seen }
+
+@derive(Copy, Eq) enum NotePart { App, Title, Body, Space }
+
+/// A row of the list. `note` is a position in `Day.notes`.
+struct NoteRow { part: NotePart, note: u64, text: str = "" }
+
+fn note_cols() -> u64 { ((DAY_W - POPUP_PAD * 2.0 - NOTE_LEFT - 10.0) / (12.0 * LETTER)).to_u64() }
+
+/// The list in rows, with the notifications of an app together. The app with the newest one comes first.
+fn note_rows(d: Day) -> Vec<NoteRow> {
+    let rows: Vec<NoteRow> = []
+    for i in 0..d.notes.len() {
+        let known = false
+        for k in 0..i { if d.notes[k].app == d.notes[i].app && d.notes[k].name == d.notes[i].name { known = true } }
+        if known { continue }
+        if !rows.is_empty() { rows.push(NoteRow { part: .Space, note: i }) }
+        rows.push(NoteRow { part: .App, note: i, text: d.notes[i].name.clone() })
+        for k in i..d.notes.len() {
+            if d.notes[k].app != d.notes[i].app || d.notes[k].name != d.notes[i].name { continue }
+            let n = d.notes[k]
+            rows.push(NoteRow { part: .Title, note: k, text: one_line(n.title) })
+            let lines: Vec<Line> = []
+            for part in n.body.split("\n") { if !part.trim().is_empty() { wrap(plain_text(part), note_cols(), .Plain, mut lines) } }
+            for at in 0..std.num.min(lines.len(), NOTE_LINES) {
+                let cut = at + 1 == NOTE_LINES && lines.len() > NOTE_LINES
+                rows.push(NoteRow { part: .Body, note: k, text: if cut { clip("${lines[at].text} ...", note_cols()) } else { lines[at].text.clone() } })
+            }
+        }
+    }
+    rows
+}
+
+fn scroll_notes(mut d: Day, by: i64) {
+    let n = note_rows(d).len()
+    let last = if n > NOTE_ROWS { (n - NOTE_ROWS).to_i64() } else { 0 }
+    d.top = std.num.clamp(d.top.to_i64() + by, 0, last).to_u64()
+}
+
+/// Takes a notification off the list, here and in Windows.
+fn drop_note(mut d: Day, id: i64) needs { Native } {
+    d.notes.retain { n => n.id != id }
+    Native.notes_drop(id.to_u32())
+    scroll_notes(mut d, 0)
+}
+
+fn drop_app(mut d: Day, app: str, name: str) needs { Native } {
+    let ids: Vec<i64> = []
+    for n in d.notes { if n.app == app && n.name == name { ids.push(n.id) } }
+    for id in ids { drop_note(mut d, id) }
+}
+
+/// Goes to the app a notification came from. Windows doesn't tell what exactly it was about.
+fn open_note(mut s: State, id: i64) needs { Win, Native } {
+    let app = ""
+    for n in s.day.notes { if n.id == id { app = n.app.clone() } }
+    drop_note(mut s.day, id)
+    hide(mut s)
+    if app.is_empty() { return }
+    if find_app(s.apps, app) is .Some(i) && !s.apps[i].tasks.is_empty() { pick(s.apps[i].tasks[0].hwnd, false) }
+    else { Native.launch(std.bytes.of_str(app), std.bytes.of_str(""), 0) }
+    scan(mut s)
+}
+
+fn open_day(mut s: State) needs { Native } {
+    s.day.start = Native.week_start().to_i64()
+    s.day.month = Date { day: 1, ..s.day.today }
+    s.day.top = 0
+    // The list is read in the background, so it's looked at again soon.
+    let _ = notes_text()
+    s.since_notes = NOTES_MS - IDLE_MS
+}
+
+/// Uploads the pictures of the apps in the list. Returns whether any changed.
+fn refresh_notes(mut s: State, mut w: ui.Window) -> bool needs { Native, ui.WindowHost } {
+    let size = launch_px(s)
+    let changed = false
+    for i in 0..s.day.notes.len() {
+        let app = s.day.notes[i].app.clone()
+        let at: Option<u64> = .None
+        for k in 0..s.day.icons.len() { if s.day.icons[k].app == app { at = .Some(k) } }
+        if at is .Some(k) && !s.day.icons[k].icon.is_none() { continue }
+        let exe = ""
+        for a in s.prompt.apps { if a.id == app { exe = a.exe.clone() } }
+        let px = std.Vec.filled<u8>(size * size * 4, 0)
+        if s.prefs.creatures && creature_of(app, exe) is .Some(c) { px = draw_creature(c, Face { mood: .Awake, grey: !s.prefs.color }, size) }
+        else if Native.apps_icon(std.bytes.of_str(app), size.to_u32(), mut px) != 0 { grey(mut px) }
+        else { continue }
+        s.day.icons.push(NoteIcon { app: move app, icon: w.replace_image(ui.ImageId.none(), px, size, size) })
+        changed = true
+    }
+    changed
+}
+
+// ---------------------------------------------------------------- the panel
+
+/// Said instead of the list when there isn't one.
+fn notes_note(d: Day) -> str { if d.denied { "Allow access to notifications" } else if d.notes.is_empty() { "Nothing new" } else { "" } }
+
+fn day_height(d: Day) -> f32 {
+    let list = if notes_note(d).is_empty() { std.num.min(note_rows(d).len(), NOTE_ROWS).to_f32() * NOTE_ROW_H + 4.0 } else { ROW_H }
+    let links = if d.quiet is .Some(_) { 2.0 } else { 1.0 }
+    POPUP_PAD * 2.0 + DAY_TITLE_H + ROW_H + WEEKDAYS_H + WEEK_H * WEEKS.to_f32() + 9.0 + ROW_H + list + 9.0 + ROW_H * links
+}
+
+fn draw_glyph_button(key: str, glyph: str, size: f32, tone: u32, w: f32, h: f32, move msg: Msg, mut v: ui.View<Msg>) {
+    let cell = v.style(ui.Style { hover_bg: .Some(ui.Color.from_rgb(0x26262b, 1.0)), corners: .Sharp })
+    let mark = v.style(ui.Style { color: .Some(ui.Color.from_rgb(tone, 1.0)), hover_color: .Some(white()), inherit_hover: true, font: ui.Font.sized(size, GLYPHS) })
+    v.row(key, ui.Box { w: .Fixed(w), h: .Fixed(h), align: .Center, justify: .Center, style: cell }) { mut v => v.text("g", glyph, mark) }
+    v.on_click(move msg)
+}
+
+fn draw_calendar(d: Day, mut v: ui.View<Msg>) {
+    let title = v.style(ui.Style { color: .Some(white()), font: ui.Font.sized(17.0, ui.FACE_MONO) })
+    let month = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0xc8c8cc, 1.0)), hover_color: .Some(white()), inherit_hover: true, font: mono() })
+    let small = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0x6a6a70, 1.0)), font: ui.Font.sized(11.0, ui.FACE_MONO) })
+    let near = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0xc8c8cc, 1.0)), font: mono() })
+    let far = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0x4a4a50, 1.0)), font: mono() })
+    let now = v.style(ui.Style { color: .Some(white()), font: mono() })
+    let mark = v.style(ui.Style { bg: .Some(ink()), corners: .Rounded, radius: 5.0 })
+    let plain = v.style(ui.Style {})
+    let cell = (DAY_W - POPUP_PAD * 2.0 - 2.0) / 7.0
+    v.row("today", ui.Box { h: .Fixed(DAY_TITLE_H), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+        v.text("name", "${weekday_name(weekday_of(d.today))}, ${month_name(d.today.month)} ${d.today.day}", title)
+    }
+    v.row("month", ui.Box { h: .Fixed(ROW_H), align: .Center, pad: ui.Insets { left: 10.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
+        v.row("name", ui.Box { w: .Hug, h: .Fill, align: .Center }) { mut v => v.text("t", "${month_name(d.month.month)} ${d.month.year}", month) }
+        v.on_click(.ThisMonth)
+        v.space()
+        draw_glyph_button("before", "\u{E70E}", 10.0, 0x8a8a90, ROW_H, ROW_H - 4.0, .TurnMonth(-1), mut v)
+        draw_glyph_button("after", "\u{E70D}", 10.0, 0x8a8a90, ROW_H, ROW_H - 4.0, .TurnMonth(1), mut v)
+    }
+    v.row("weekdays", ui.Box { h: .Fixed(WEEKDAYS_H) }) { mut v =>
+        for i in 0..7u64 {
+            v.row_ix(i, ui.Box { w: .Fixed(cell), h: .Fill, align: .Center, justify: .Center }) { mut v => v.text("t", weekday_name(d.start + i.to_i64())[0..2], small) }
+        }
+    }
+    let first = page_start(d)
+    for week in 0..WEEKS {
+        v.row_at("week", week, ui.Box { h: .Fixed(WEEK_H) }) { mut v =>
+            for i in 0..7u64 {
+                let day = date_of(first + (week * 7 + i).to_i64())
+                let on = day == d.today
+                v.row_ix(i, ui.Box { w: .Fixed(cell), h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    v.row("day", ui.Box { w: .Fixed(30.0), h: .Fixed(WEEK_H - 4.0), align: .Center, justify: .Center, style: if on { mark } else { plain } }) { mut v =>
+                        v.text("n", "${day.day}", if on { now } else if day.month == d.month.month { near } else { far })
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The rows of one notification that are in view, or its app's name.
+fn draw_note(d: Day, rows: Vec<NoteRow>, from: u64, to: u64, mut v: ui.View<Msg>) {
+    let n = d.notes[rows[from].note]
+    let is_app = rows[from].part is .App
+    let card = v.style(ui.Style { hover_bg: .Some(ui.Color.from_rgb(0x1c1c20, 1.0)), corners: .Sharp })
+    let still = v.style(ui.Style {})
+    let name = v.style(ui.Style { color: .Some(quiet()), font: mono() })
+    let title = v.style(ui.Style { color: .Some(white()), font: mono() })
+    let body = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0x9c9ca2, 1.0)), font: mono() })
+    let time = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0x6a6a70, 1.0)), font: ui.Font.sized(11.0, ui.FACE_MONO) })
+    v.col_ix(from, ui.Box { h: .Fixed(NOTE_ROW_H * (to - from).to_f32()), style: if is_app { still } else { card } }) { mut v =>
+        for i in from..to {
+            let left = if is_app { 10.0f32 } else { NOTE_LEFT }
+            v.row_ix(i, ui.Box { h: .Fixed(NOTE_ROW_H), align: .Center, gap: 10.0, pad: ui.Insets { left, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
+                match rows[i].part {
+                    .App => {
+                        let icon = ui.ImageId.none()
+                        for it in d.icons { if it.app == n.app { icon = it.icon } }
+                        if icon.is_none() { v.spacer("icon", .Fixed(LAUNCH_ICON), .Fixed(LAUNCH_ICON)) } else { v.image("icon", ui.Size { w: LAUNCH_ICON, h: LAUNCH_ICON }, icon) }
+                        v.text("name", clip(rows[i].text, note_cols() - 4), name)
+                        v.space()
+                        draw_glyph_button("drop", "\u{E8BB}", 8.0, 0x4a4a50, 20.0, 18.0, .DropApp(n.app.clone(), n.name.clone()), mut v)
+                    }
+                    .Title => {
+                        let age = age_label(n, d.today)
+                        v.text("title", clip(rows[i].text, note_cols() - letters(age) - 6), title)
+                        v.space()
+                        v.text("age", age, time)
+                        draw_glyph_button("drop", "\u{E8BB}", 8.0, 0x4a4a50, 20.0, 18.0, .DropNote(n.id), mut v)
+                    }
+                    .Body => v.text("body", rows[i].text, body)
+                    .Space => {}
+                }
+            }
+        }
+    }
+    if !is_app { v.on_click(.OpenNote(n.id)) }
+}
+
+fn draw_notes(d: Day, mut v: ui.View<Msg>) {
+    let rows = note_rows(d)
+    let end = std.num.min(rows.len(), d.top + NOTE_ROWS)
+    let at = d.top
+    while at < end {
+        let to = at + 1
+        if rows[at].part is .Space { v.spacer("space$at", .Fixed(1.0), .Fixed(NOTE_ROW_H)); at = to; continue }
+        if !(rows[at].part is .App) { while to < end && rows[to].part is .Body { to += 1 } }
+        draw_note(d, rows, at, to, mut v)
+        at = to
+    }
+}
+
+fn draw_day_panel(s: State, mut v: ui.View<Msg>) {
+    let d = s.day
+    let head = v.style(ui.Style { color: .Some(quiet()), font: mono() })
+    let none = ui.Mods {}
+    v.key(.Escape, none, .Dismiss)
+    v.key(.Left, none, .TurnMonth(-1))
+    v.key(.Right, none, .TurnMonth(1))
+    v.key(.Up, none, .ScrollNotes(-1))
+    v.key(.Down, none, .ScrollNotes(1))
+    v.col("calendar", ui.Box { h: .Fixed(DAY_TITLE_H + ROW_H + WEEKDAYS_H + WEEK_H * WEEKS.to_f32()) }) { mut v => draw_calendar(d, mut v) }
+    v.on_input { move e => if e.kind is .Wheel { dy, .. } && dy != 0.0 { .Send(.TurnMonth(if dy < 0.0 { -1 } else { 1 })) } else { .Pass } }
+    draw_rule("top", 9.0, mut v)
+    v.row("head", ui.Box { h: .Fixed(ROW_H), align: .Center, pad: ui.Insets { left: 10.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
+        v.text("label", "Notifications", head)
+        v.space()
+        if !d.notes.is_empty() {
+            let button = v.style(ui.Style { hover_bg: .Some(ui.Color.from_rgb(0x1c1c20, 1.0)), corners: .Sharp })
+            let text = v.style(ui.Style { color: .Some(quiet()), hover_color: .Some(white()), inherit_hover: true, font: mono() })
+            v.row("clear", ui.Box { w: .Hug, h: .Fixed(ROW_H - 4.0), align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: button }) { mut v => v.text("t", "Clear all", text) }
+            v.on_click(.ClearNotes)
+        }
+    }
+    let said = notes_note(d)
+    if said.is_empty() {
+        v.col("notes", ui.Box { h: .Fixed(std.num.min(note_rows(d).len(), NOTE_ROWS).to_f32() * NOTE_ROW_H + 4.0) }) { mut v => draw_notes(d, mut v) }
+        v.on_input { move e => if e.kind is .Wheel { dy, .. } && dy != 0.0 { .Send(.ScrollNotes(if dy < 0.0 { -2 } else { 2 })) } else { .Pass } }
+    } else if d.denied { draw_link("said", said, .Open(.NoteAccess), mut v) }
+    else { v.row("said", ui.Box { h: .Fixed(ROW_H), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v => v.text("t", said, v.style(ui.Style { color: .Some(ui.Color.from_rgb(0x6a6a70, 1.0)), font: mono() })) } }
+    draw_rule("bottom", 9.0, mut v)
+    if d.quiet is .Some(on) { draw_check("Do not disturb", on, false, "quiet", mut v); v.on_click(.SetQuiet(!on)) }
+    draw_link("windows", "Windows notifications", .Key(KEY_N), mut v)
+}

@@ -871,3 +871,73 @@ test "the caption never takes more than its space, and drops the second part bef
         assert a + b + if b > 0 { CAPTION_GAP } else { 0 } <= cols
     }
 }
+
+test "dates turn into day numbers and back, over leap years and centuries" {
+    assert day_number(Date { year: 1970, month: 1, day: 1 }) == 0 && day_number(Date { year: 2000, month: 3, day: 1 }) == 11017
+    // 2026-12-24 is a Thursday, and 2028-02-29 a Tuesday.
+    assert weekday_of(Date { year: 2026, month: 12, day: 24 }) == 4 && weekday_of(Date { year: 2028, month: 2, day: 29 }) == 2
+    let last = Date { year: 1999, month: 12, day: 31 }
+    for n in 10957..50000i64 {
+        let d = date_of(n)
+        assert day_number(d) == n && d.month >= 1 && d.month <= 12
+        assert d.day == last.day + 1 || d.day == 1 && last.day >= 28
+        last = d
+    }
+}
+
+test "turning months crosses years, and the page starts on the week's first day" {
+    let dec = Date { year: 2026, month: 12, day: 1 }
+    assert month_after(dec, 1) == Date { year: 2027, month: 1, day: 1 } && month_after(dec, -12) == Date { year: 2025, month: 12, day: 1 }
+    for start in 0..7i64 {
+        for by in 0..48i64 {
+            let d = Day { month: month_after(dec, by), start }
+            let first = page_start(d)
+            assert weekday_of(date_of(first)) == start
+            // The whole month is on the page.
+            assert first <= day_number(d.month) && first + 42 >= day_number(month_after(d.month, 1))
+        }
+    }
+}
+
+fn some_notes() -> str {
+    "allowed\t0\n5\t100\t2026-12-23\t09:05\tmail!App\tMail\tAnna\u{0B}Lunch?\u{0B}At noon\n6\t300\t2026-12-24\t10:00\tchat\tChat\tBob\u{0B}Hi\n7\t200\t2026-12-24\t09:00\tmail!App\tMail\tCarl\u{0B}\n"
+}
+
+test "notifications are grouped by app, with the newest first" {
+    let d = Day { today: Date { year: 2026, month: 12, day: 24 } }
+    assert take_notes(mut d, some_notes()) && !take_notes(mut d, some_notes()) && !take_notes(mut d, "")
+    assert !d.denied && d.quiet == .Some(false) && d.notes.len() == 3
+    assert d.notes[0].title == "Bob" && d.notes[2].body == "Lunch?\nAt noon"
+    assert age_label(d.notes[0], d.today) == "10:00" && age_label(d.notes[2], d.today) == "yesterday"
+    let said = ""
+    for r in note_rows(d) { said.push(if r.part is .Space { "|" } else { "${r.text};" }) }
+    assert said == "Chat;Bob;Hi;|Mail;Carl;Anna;Lunch?;At noon;"
+}
+
+test "the dot shows only for notifications that came after the last look" {
+    let d = Day {}
+    assert !has_news(d)
+    let _ = take_notes(mut d, some_notes())
+    assert has_news(d)
+    d.seen = newest(d)
+    assert !has_news(d)
+    // Removing some isn't news.
+    let _ = take_notes(mut d, "allowed\t0\n5\t100\t2026-12-23\t09:05\tmail!App\tMail\tAnna\u{0B}Lunch?\n")
+    assert d.notes.len() == 1 && !has_news(d)
+}
+
+test "odd lists of notifications do no harm, and the list can't be scrolled past its ends" {
+    let d = Day {}
+    let _ = take_notes(mut d, "denied\t-1\n")
+    assert d.denied && d.quiet is .None && notes_note(d) == "Allow access to notifications"
+    let _ = take_notes(mut d, "allowed\t1\nx\ty\n1\t2\tnever\t?\t\t\t\n")
+    assert !d.denied && d.quiet == .Some(true) && d.notes.len() == 1 && d.notes[0].name == "Unknown app"
+    let many = "allowed\t0"
+    for i in 1..30 { many.push("\n$i\t$i\t2026-12-24\t10:00\ta\tA\tT\u{0B}one") }
+    let _ = take_notes(mut d, many)
+    scroll_notes(mut d, 1000)
+    assert d.top == note_rows(d).len() - NOTE_ROWS
+    let tall = day_height(d)
+    scroll_notes(mut d, -1000)
+    assert d.top == 0 && day_height(d) == tall
+}

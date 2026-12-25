@@ -13,9 +13,9 @@ Package {
             "GetLocalTime", "DwmGetWindowAttribute", "DwmSetWindowAttribute", "SystemParametersInfoW", "PostMessageW", "GetAsyncKeyState", "GetCursorPos", "bar_*",
         ]
         windows: Link {
-            c_sources: ["native.c", "opencode.c", "panels.c", "tray.c"]
+            c_sources: ["native.c", "notes.c", "opencode.c", "panels.c", "tray.c"]
             c_flags: ["-std=c23"]
-            libs: ["user32", "shell32", "dwmapi", "comctl32", "gdi32", "ole32", "uuid", "iphlpapi", "windowscodecs", "advapi32", "shlwapi", "wlanapi", "powrprof"]
+            libs: ["user32", "shell32", "dwmapi", "comctl32", "gdi32", "ole32", "uuid", "iphlpapi", "windowscodecs", "advapi32", "shlwapi", "wlanapi", "powrprof", "runtimeobject"]
         }
     }
 }

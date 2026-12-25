@@ -11,7 +11,7 @@ A flat taskbar for the top of the primary screen, written in Blood, where each a
 | Drag an app | Reorder it |
 | Click the box or press the Windows key | Open an app, or ask OpenCode something |
 | Click Wi-Fi, volume or battery | Open quick settings |
-| Click the clock | Open Windows' notifications |
+| Click the clock | Open the calendar and your notifications |
 | Right-click Wi-Fi, volume, battery or the clock | Open its settings |
 | Scroll or middle-click Wi-Fi, volume or battery | Change the volume, or mute |
 | Click the arrow | List the tray icons. Click or right-click one as you would on the Windows taskbar. |
@@ -43,6 +43,14 @@ Shortcuts such as Win+E still belong to Windows, and so does the Windows key whi
 ## Quick settings
 
 Quick settings has volume, the built-in screen's brightness and Wi-Fi. Click a network to join it, or the connected one to disconnect. Passwords are shown as you type them. Networks that need more than a password, such as work accounts, open Windows' own list. There's a link to the Windows version.
+
+## Calendar and notifications
+
+The calendar turns its months with the arrows, the arrow keys or the mouse wheel, and a click on the month's name goes back to today. Weeks start on the day set in Windows.
+
+Below it are the notifications Windows collected, grouped by app with the newest first. Click one to go to its app, or its x to dismiss it in Windows too. A crimson dot next to the clock means something arrived since you last looked. Notifications are only read, never saved.
+
+Windows still shows the banners that pop up in the corner, unless **Do not disturb** is on. Windows doesn't let the bar press a notification's buttons or tell it what exactly the notification was about, so those need the link to Windows' own list.
 
 ## The Windows taskbar
 
@@ -95,7 +103,7 @@ shot request
 | --- | --- |
 | `main.blood` | State, messages and the app loop |
 | `open.blood` | Finding open windows, and switching, starting and closing apps |
-| `popups.blood` | Opening and closing previews, menus and the two panels |
+| `popups.blood` | Opening and closing previews, menus and panels |
 | `pictures.blood` | Icons, creatures, badges and live previews |
 | `store.blood` | Loading and saving pins, preferences and the open question |
 | `apps.blood` | Grouping, ordering and pins |
@@ -112,10 +120,12 @@ shot request
 | `ask.blood` | Requests to OpenCode, its events, and laying out the answer |
 | `needs.blood` | Permissions and questions from OpenCode: reading, showing and answering them |
 | `quick.blood` | The quick settings panel: volume, brightness and Wi-Fi |
+| `day.blood` | The panel behind the clock: the calendar and the notifications |
 | `win.blood` | Win32 calls and window filtering |
 | `native.c` | What Blood can't reach yet: right and middle clicks, COM (icons, app IDs, volume) and live previews |
+| `notes.c` | Reads and dismisses Windows' notifications, and switches do not disturb |
 | `opencode.c` | Runs the `opencode` command in the background, and opens sessions in the terminal |
-| `panels.c` | What the two panels need from Windows: the app list, the Windows key, brightness, power and Wi-Fi |
+| `panels.c` | What the box and quick settings need from Windows: the app list, the Windows key, brightness, power and Wi-Fi |
 | `tray.c` | Tray icons, badges and progress from other apps |
 | `bar_tests.blood` | Tests |
 | `play.blood` | Tries the bar off screen |

@@ -75,6 +75,7 @@ fn scan(mut s: State) needs { Win, Native } {
     s.width = (work.right - work.left).to_f32() / s.scale
     let t = SystemTime {}
     Win.local_time(mut t)
+    s.day.today = Date { year: t.year.to_i64(), month: t.month.to_i64(), day: t.day.to_i64() }
     s.clock = "${t.year}-${two(t.month)}-${two(t.day)}  ${two(t.hour)}:${two(t.minute)}"
 }
 

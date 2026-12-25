@@ -60,6 +60,12 @@ extern service Native {
     fn wifi_join(ssid: [u8], key: [u8]) -> u32 = "bar_wifi_join"
     fn panels_stop() = "bar_panels_stop"
 
+    fn notes_list(mut out: [u8]) -> u64 = "bar_notes_list"
+    fn notes_drop(id: u32) = "bar_notes_drop"
+    fn notes_quiet(on: u32) = "bar_notes_quiet"
+    fn notes_stop() = "bar_notes_stop"
+    fn week_start() -> u32 = "bar_week_start"
+
     fn job_start(slot: u32, args: [u8]) = "bar_job_start"
     fn job_stop(slot: u32) = "bar_job_stop"
     fn job_state(slot: u32) -> u32 = "bar_job_state"
@@ -289,6 +295,13 @@ fn release_edge(hwnd: u64) needs { Win } {
 fn networks_text(scan: u32) -> str needs { Native } {
     let buf = std.Vec.filled<u8>(16384, 0)
     let n = Native.wifi_list(scan, mut buf)
+    text_of(buf, n)
+}
+
+/// Windows' last list of notifications. Also starts reading the next one.
+fn notes_text() -> str needs { Native } {
+    let buf = std.Vec.filled<u8>(65536, 0)
+    let n = Native.notes_list(mut buf)
     text_of(buf, n)
 }
 

@@ -96,10 +96,11 @@ fn popup_frame(s: State) -> (f32, f32, f32) {
 /// away from the pointer while the height changes.
 fn popup_top(s: State) -> f32 { s.top + if s.popup is .Prefs(_) { MAX_HEIGHT.to_f32() * (1.0 + EDGE_SHARE) } else { whole_h(s) } + 4.0 }
 
-/// The panel's left and top edge, width and height. The prompt opens over its box, quick settings
-/// below the bar at the right.
+/// The panel's left and top edge, width and height. The prompt opens over its box, the others below the
+/// bar at the right.
 fn panel_frame(s: State) -> (f32, f32, f32, f32) {
     if s.panel is .Quick { return (s.left + s.width - QUICK_W - 4.0, s.top + whole_h(s) + 4.0, QUICK_W, quick_height(s)) }
+    if s.panel is .Day { return (s.left + s.width - DAY_W - 4.0, s.top + whole_h(s) + 4.0, DAY_W, day_height(s.day)) }
     let (x, w, h) = prompt_frame(s)
     (x, s.top + prompt_inset(s), w, h)
 }
@@ -240,7 +241,7 @@ fn draw_app(s: State, i: u64, mut v: ui.View<Msg>) {
 
 /// Clicks, scrolling and the right-click menu of the widget just drawn.
 fn widget_input(widget: Widget, mut v: ui.View<Msg>) {
-    v.on_click(if widget is .Clock { .Key(KEY_N) } else { .OpenPanel(.Quick) })
+    v.on_click(.OpenPanel(if widget is .Clock { .Day } else { .Quick }))
     v.on_input { move e =>
         match e.kind {
             .Wheel { dy, .. } => if widget is .Clock { .Pass } else if dy == 0.0 { .Take } else { .Send(.Volume(if dy < 0.0 { 2 } else { -2 })) }
@@ -332,7 +333,14 @@ fn draw_strip(s: State, mut v: ui.View<Msg>) {
                 v.on_input { move e => if e.kind is .Down { .. } { .Send(.OpenTray((e.rect.x + e.rect.w / 2.0).to_i64())) } else { .Pass } }
             }
             draw_status(s, mut v)
-            v.row("clock", ui.Box { w: .Hug, h: .Fill, align: .Center, pad: ui.Insets.xy(scaled(s.prefs, 10), 0.0), style: cell }) { mut v => v.text("t", s.clock, text) }
+            v.row("clock", ui.Box { w: .Hug, h: .Fill, align: .Center, pad: ui.Insets { left: scaled(s.prefs, 10), top: 0.0, right: 0.0, bottom: 0.0 }, style: cell }) { mut v =>
+                v.text("t", s.clock, text)
+                // The dot for new notifications fits in the space after the time, so nothing moves.
+                v.row("news", ui.Box { w: .Fixed(scaled(s.prefs, 10) + 2.0), h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    let side = std.f32.max(4.0, scaled(s.prefs, 5))
+                    if has_news(s.day) { v.rect("dot", ui.Box { w: .Fixed(side), h: .Fixed(side), style: v.style(ui.Style { bg: .Some(ink()), corners: .Circle }) }) }
+                }
+            }
             widget_input(.Clock, mut v)
             v.row("desktop", ui.Box { w: .Fixed(10.0 + end_w(s.prefs)), h: .Fill, align: .Center, pad: ui.Insets { left: 4.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
                 v.rect("line", ui.Box { w: .Fixed(1.0), h: .Fixed(scaled(s.prefs, 14)), style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x444444, 1.0)), hover_bg: .Some(white()), inherit_hover: true }) })
@@ -423,13 +431,14 @@ fn draw_popup(s: State, mut v: ui.View<Msg>) {
 fn draw_panel(s: State, mut v: ui.View<Msg>) {
     let frame = v.style(ui.Style {
         bg: .Some(ui.Color.from_rgb(0x0e0e10, 1.0)), border: .Some(ui.Color.from_rgb(0x2a2a2e, 1.0)), border_w: 1.0
-        corners: if s.panel is .Quick { .Sharp } else { .Rounded }, radius: PROMPT_RADIUS, pad: ui.Insets.all(if s.panel is .Quick { POPUP_PAD } else { 0.0 })
+        corners: if s.panel is .Prompt { .Rounded } else { .Sharp }, radius: PROMPT_RADIUS, pad: ui.Insets.all(if s.panel is .Prompt { 0.0 } else { POPUP_PAD })
     })
     v.col("panel", ui.Box { h: .Fill, style: frame }) { mut v =>
         match s.panel {
             .None => {}
             .Prompt => draw_prompt_panel(s, mut v)
             .Quick => draw_quick_panel(s, mut v)
+            .Day => draw_day_panel(s, mut v)
         }
     }
     v.on_input { move e => if e.kind is .Wheel { dy, .. } && s.panel is .Prompt { .Send(.Scroll(dy)) } else { .Pass } }

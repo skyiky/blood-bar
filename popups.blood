@@ -64,6 +64,8 @@ fn open_panel(mut s: State, panel: Panel) needs { Win, Native } {
         clear_prompt(mut s)
         Native.apps_refresh(launch_px(s).to_u32())
         start_job(JOB_LIST, list_args())
+    } else if panel is .Day {
+        open_day(mut s)
     } else {
         s.quick = Quick { bright: Native.brightness(-1).to_i64() }
         Native.status(mut s.status)

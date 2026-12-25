@@ -12,6 +12,7 @@ const HOVER_TICKS: u64 = 7
 const AWAY_TICKS: u64 = 6
 const STATUS_MS: i64 = 2000
 const WIFI_MS: i64 = 1000
+const NOTES_MS: i64 = 2000
 const BLINK_EVERY_MS: i64 = 4600
 const BLINK_TICKS: u64 = 3
 /// How long the bar keeps up with the pointer after it stops.
@@ -26,8 +27,8 @@ const KEY_N: u32 = 0x4E
 
 @derive(Copy, Eq) enum Pane { Bar, Shade, Popup, Panel }
 
-/// The two panels that can be typed in. Unlike the popup, they take the focus.
-@derive(Copy, Eq) enum Panel { None, Prompt, Quick }
+/// The panels. Unlike the popup, they take the focus.
+@derive(Copy, Eq) enum Panel { None, Prompt, Quick, Day }
 
 /// What the popup shows. `u64` is a position in `State.apps`, and `i64` is where the popup points.
 @derive(Copy, Eq) enum Popup { None, Tip(u64), Preview(u64), Menu(u64), BarMenu(i64), WidgetMenu(Widget, i64), Prefs(i64), TrayList(i64) }
@@ -35,7 +36,7 @@ const KEY_N: u32 = 0x4E
 /// The things on the bar's right side that have their own menu.
 @derive(Copy, Eq) enum Widget { Network, Volume, Battery, Clock }
 
-@derive(Copy, Eq) enum Target { TaskManager, Taskbar, Networks, Network, Mixer, Sound, Power, Time, Notifications, Icons, Bluetooth, Location }
+@derive(Copy, Eq) enum Target { TaskManager, Taskbar, Networks, Network, Mixer, Sound, Power, Time, Notifications, NoteAccess, Icons, Bluetooth, Location }
 
 @derive(Eq) enum Msg {
     Tick
@@ -52,6 +53,9 @@ const KEY_N: u32 = 0x4E
     OpenTerminal, StopAsk, LeaveTalk, LastQuestion
     SetVolume(i64), SetBright(i64), SetWifi(bool)
     PressNet(str), Password(str), JoinNet, LeaveNet
+    /// Months to go forward, or back if negative.
+    TurnMonth(i64), ThisMonth
+    ScrollNotes(i64), OpenNote(i64), DropNote(i64), DropApp(str, str), ClearNotes, SetQuiet(bool)
     Pick(u64), Close(u64)
     Drag(u64, i64), Drop, DragCancel
     /// Win plus this key.
@@ -142,6 +146,8 @@ struct State {
     kept: str = ""
     quick: Quick = Quick {}
     since_wifi: i64 = 0
+    day: Day = Day {}
+    since_notes: i64 = NOTES_MS
 }
 
 fn busy(s: State) -> bool {
@@ -160,6 +166,9 @@ fn tick(mut s: State) needs { Win, Native } {
         scan(mut s)
     }
     if s.since_status >= STATUS_MS { s.since_status = 0; Native.status(mut s.status); s.lively = animations_on() }
+    s.since_notes += step
+    if s.since_notes >= NOTES_MS { s.since_notes = 0; let _ = take_notes(mut s.day, notes_text()) }
+    if s.panel is .Day { s.day.seen = newest(s.day) }
     move_eyes(mut s, step)
     if !(s.panel is .None) { watch_panel(mut s, step) }
     else if !(s.popup is .None) || s.hover is .Some(_) { watch_pointer(mut s) }
@@ -250,6 +259,14 @@ fn update(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Win, Native, s
             if find_net(s.quick, name) is .Some(i) && (s.quick.nets[i].kind is .Open || password.len() >= 8) && !s.quick.nets[i].on { join_net(mut s, name, password) }
         }
         .LeaveNet => { Native.wifi_leave(); s.quick.open = "" }
+        .TurnMonth(by) => s.day.month = month_after(s.day.month, by)
+        .ThisMonth => s.day.month = Date { day: 1, ..s.day.today }
+        .ScrollNotes(by) => scroll_notes(mut s.day, by)
+        .OpenNote(id) => open_note(mut s, id)
+        .DropNote(id) => drop_note(mut s.day, id)
+        .DropApp(app, name) => drop_app(mut s.day, app, name)
+        .ClearNotes => { s.day.notes = []; s.day.top = 0; Native.notes_drop(0) }
+        .SetQuiet(on) => { s.day.quiet = .Some(on); Native.notes_quiet(if on { 1 } else { 0 }) }
         .Pick(h) => { hide(mut s); pick(h, false); scan(mut s) }
         .Close(h) => close(h)
         .Drag(i, slots) => { s.drag = .Some((i, slots)); hide(mut s); s.hover_done = true }
@@ -277,6 +294,7 @@ fn update(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Win, Native, s
                 .Power => "ms-settings:powersleep"
                 .Time => "ms-settings:dateandtime"
                 .Notifications => "ms-settings:notifications"
+                .NoteAccess => "ms-settings:privacy-notifications"
                 .Bluetooth => "ms-settings:bluetooth"
                 .Location => "ms-settings:privacy-location"
                 .Icons => "${s.dir}\\icons"
@@ -397,7 +415,7 @@ fn renew(mut s: State, mut r: ui.app.Runner<Pane, Msg>) needs { Win, Native, std
     }
     if s.panel is .None {
         // Its pictures closed with it.
-        if s.panel_hwnd != 0 { for i in 0..s.prompt.apps.len() { s.prompt.apps[i].icon = ui.ImageId.none(); s.prompt.apps[i].face = .None } }
+        if s.panel_hwnd != 0 { s.day.icons = []; for i in 0..s.prompt.apps.len() { s.prompt.apps[i].icon = ui.ImageId.none(); s.prompt.apps[i].face = .None } }
         s.panel_hwnd = 0
     } else if s.panel_hwnd != 0 {
         if s.focus_in > 0 {
@@ -407,6 +425,10 @@ fn renew(mut s: State, mut r: ui.app.Runner<Pane, Msg>) needs { Win, Native, std
         if s.panel is .Prompt {
             let drawn = false
             let _ = r.with_window(.Panel) { mut w => drawn = refresh_launches(mut s, mut w) }
+            if drawn { r.invalidate(.Panel) }
+        } else if s.panel is .Day {
+            let drawn = false
+            let _ = r.with_window(.Panel) { mut w => drawn = refresh_notes(mut s, mut w) }
             if drawn { r.invalidate(.Panel) }
         }
     }
@@ -436,6 +458,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env } {
         if s.bar_hwnd != 0 { release_edge(s.bar_hwnd) }
         Native.job_stop(JOB_LISTEN)
         Native.panels_stop()
+        Native.notes_stop()
         Native.tray_stop()
         0
     }
