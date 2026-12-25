@@ -76,7 +76,14 @@ static LRESULT CALLBACK bar_proc(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR ki
         case WM_RBUTTONUP: ReleaseCapture(); post_pointer(h, host, EV_UP, BUTTON_RIGHT, l); return 0;
         case WM_MBUTTONDOWN: SetCapture(h); post_pointer(h, host, EV_DOWN, BUTTON_MIDDLE, l); return 0;
         case WM_MBUTTONUP: ReleaseCapture(); post_pointer(h, host, EV_UP, BUTTON_MIDDLE, l); return 0;
-        case WM_MOUSELEAVE: blood_ui_post_event(host, EV_MOVE, 0, -1600, -1600); break;
+        // While a button is down the pointer can go anywhere, such as during a drag. It leaves on release.
+        case WM_MOUSELEAVE: if (GetCapture() != h) blood_ui_post_event(host, EV_MOVE, 0, -1600, -1600); break;
+        case WM_LBUTTONUP: {
+            LRESULT r = DefSubclassProc(h, m, w, l);
+            POINT p;
+            if (GetCursorPos(&p) && WindowFromPoint(p) != h) blood_ui_post_event(host, EV_MOVE, 0, -1600, -1600);
+            return r;
+        }
         case WM_DISPLAYCHANGE: g_flags |= FLAG_REDOCK; break;
         case WM_NCDESTROY:
             for (int i = 0; i < MAX_SCREENS; i++) if (g_bars[i] == h) g_bars[i] = NULL;

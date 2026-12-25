@@ -1224,3 +1224,95 @@ test "pictures of closed apps are freed on every screen" {
     for u in unused { each[u.0] = each[u.0] + 1 }
     assert each == [2, 2, 2]
 }
+
+test "the tray list stays as long as the menu opened from it" {
+    let s = State {}
+    show(mut s, .TrayList(500), true)
+    s.tray_menu = .Asked
+    // The app takes a while to open it.
+    for _ in 0..40 { assert !follow_menu(mut s, OVER_POPUP, 0) }
+    assert s.popup is .TrayList(_)
+    // Clicks in the menu, such as one that opens a submenu, belong to the app.
+    assert follow_menu(mut s, OVER_POPUP, MENU_OPEN)
+    assert follow_menu(mut s, PRESSED_ELSEWHERE, MENU_OPEN | MENU_POINTED)
+    assert follow_menu(mut s, PRESSED_ESC, MENU_OPEN)
+    assert s.popup is .TrayList(_)
+    // One anywhere else closes the list.
+    assert !follow_menu(mut s, PRESSED_ELSEWHERE, MENU_OPEN)
+    // The menu closed, and the list goes with it.
+    assert !follow_menu(mut s, 0, 0) && s.popup is .None && s.tray_menu is .None
+}
+
+test "right-clicking one tray icon after another keeps the list open" {
+    let s = State {}
+    show(mut s, .TrayList(500), true)
+    s.tray_menu = .Open
+    // The first menu closes when the button goes down, a moment before the click counts.
+    for _ in 0..3 { let _ = follow_menu(mut s, OVER_POPUP, 0) }
+    assert s.popup is .TrayList(_)
+    s.tray_menu = .Asked
+    s.away_ticks = 0
+    for _ in 0..40 { let _ = follow_menu(mut s, OVER_POPUP, 0) }
+    assert s.popup is .TrayList(_)
+    // Without another click, the list closes even with the pointer on it.
+    s.tray_menu = .Open
+    for _ in 0..AWAY_TICKS { let _ = follow_menu(mut s, OVER_POPUP, 0) }
+    assert s.popup is .None
+}
+
+fn four_apps() -> State {
+    let s = State { apps: [pin("a"), pin("b"), pin("c"), pin("d")], active_app: .Some(1) }
+    s
+}
+
+test "the others make room for a dragged app, which can't leave the row" {
+    let drag = Option<Drag>.Some(Drag { from: 1, by: 1.4 })
+    assert shift_of(drag, 4, 0) == 0.0 && shift_of(drag, 4, 1) == 1.4 && shift_of(drag, 4, 2) == -1.0 && shift_of(drag, 4, 3) == 0.0
+    let left = Option<Drag>.Some(Drag { from: 2, by: -9.0 })
+    assert shift_of(left, 4, 2) == -2.0 && shift_of(left, 4, 0) == 1.0 && shift_of(left, 4, 1) == 1.0 && shift_of(left, 4, 3) == 0.0
+    // Less than half a button away, it goes back.
+    assert shift_of(.Some(Drag { from: 1, by: 0.4 }), 4, 2) == 0.0
+}
+
+test "the order changes when a dragged app is let go, and nothing jumps" {
+    let s = four_apps()
+    s.hover = .Some(0)
+    drag_app(mut s, 0, 2.2)
+    for _ in 0..3 { let _ = glide_apps(mut s, 0.016) }
+    assert s.apps[0].id == "a" && unsettled(s) && held_app(s) == .Some(0)
+    let before: Vec<f32> = []
+    for id in ["a", "b", "c", "d"] { let i = find_app(s.apps, id) ?? 9; before.push(i.to_f32() + s.apps[i].shift) }
+    assert land(mut s)
+    assert order_of(s.apps) == "b\nc\na\nd\n"
+    // The app in use and the pointer keep their app.
+    assert s.active_app == .Some(0) && s.hover == .Some(2) && s.drag is .None
+    let k: u64 = 0
+    for id in ["a", "b", "c", "d"] {
+        let i = find_app(s.apps, id) ?? 9
+        assert std.f32.abs(i.to_f32() + s.apps[i].shift - before[k]) < 0.001
+        k += 1
+    }
+    let turns: u64 = 0
+    while glide_apps(mut s, 0.016) { turns += 1 }
+    assert turns > 3 && turns < 30 && !unsettled(s)
+}
+
+test "an app let go near its own place goes back to it" {
+    let s = four_apps()
+    drag_app(mut s, 2, -0.3)
+    assert !land(mut s) && order_of(s.apps) == "a\nb\nc\nd\n" && unsettled(s)
+    // Without animations, right away.
+    let _ = glide_apps(mut s, 1.0)
+    assert !unsettled(s)
+}
+
+test "a drag ends without effect when its app is gone" {
+    let s = four_apps()
+    s.drag = .Some(Drag { from: 1, by: 2.0, lost: true })
+    assert held_app(s) is .None && !unsettled(s)
+    assert !land(mut s) && order_of(s.apps) == "a\nb\nc\nd\n" && s.drag is .None
+}
+
+test "an app without an icon shows its first letter" {
+    assert initial("Žluť") == "Ž" && initial("x") == "x" && initial("") == ""
+}

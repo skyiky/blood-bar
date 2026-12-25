@@ -48,11 +48,12 @@ fn scan(mut s: State) needs { Win, Native } {
     }
     let before: u64 = if s.popup is .Preview(i) { s.apps[i].tasks.len() } else { 0 }
     let order = order_of(s.apps)
+    let held = if held_app(s) is .Some(i) { s.apps[i].id.clone() } else { "" }
     for id in sync(mut s.apps, found) { s.unused.push(id) }
     fit_looks(mut s)
     // Positions now mean different apps.
     if order != order_of(s.apps) {
-        s.drag = .None
+        if s.drag is .Some(d) && (d.from >= s.apps.len() || s.apps[d.from].id != held) { s.drag = .Some(Drag { lost: true, ..d }) }
         s.hover = .None
     }
     scan_tray(mut s)

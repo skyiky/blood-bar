@@ -76,6 +76,12 @@ fn play_step(mut s: State, mut r: ui.app.Runner<Pane, Msg>, line: str) -> bool n
             poke(s, mut r, ui.engine.EV_MOVE, x, y)
             if what == "click" { poke(s, mut r, ui.engine.EV_DOWN, x, y); poke(s, mut r, ui.engine.EV_UP, x, y) }
         }
+        // Presses the button there, or lets it go.
+        "press" | "release" => {
+            let (x, y) = ((whole(part[1]) * 16).to_i32(), (whole(part[2]) * 16).to_i32())
+            poke(s, mut r, ui.engine.EV_MOVE, x, y)
+            poke(s, mut r, if what == "press" { ui.engine.EV_DOWN } else { ui.engine.EV_UP }, x, y)
+        }
         // An app's name and a window's title, as in `title Notepad = notes.txt - Notepad`.
         "title" => { let half = rest.split(" = "); if half.len() > 1 { s.caption = caption_of(half[1], half[0]) } }
         // In points from the bar's top left corner.

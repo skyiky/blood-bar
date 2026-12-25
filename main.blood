@@ -31,6 +31,9 @@ const KEY_N: u32 = 0x4E
 /// What the popup shows. `u64` is a position in `State.apps`, and `i64` is where the popup points.
 @derive(Copy, Eq) enum Popup { None, Tip(u64), Preview(u64), Menu(u64), BarMenu(i64), WidgetMenu(Widget, i64), Prefs(i64), TrayList(i64), Note }
 
+/// `Asked` until the app's menu is seen.
+@derive(Copy, Eq) enum TrayMenu { None, Asked, Open }
+
 /// The things on the bar's right side that have their own menu.
 @derive(Copy, Eq) enum Widget { Network, Volume, Battery, Clock }
 
@@ -55,7 +58,7 @@ const KEY_N: u32 = 0x4E
     TurnMonth(i64), ThisMonth
     ScrollNotes(i64), OpenNote(i64), DropNote(i64), DropApp(str, str), ClearNotes, SetQuiet(bool)
     Pick(u64), Close(u64)
-    Drag(u64, i64), Drop, DragCancel
+    Drag(u64, f32), Drop, DragCancel
     /// Win plus this key.
     Key(u32)
     /// Button 0 is left, 1 right, 2 middle.
@@ -106,6 +109,8 @@ struct State {
     popup_id: str = ""
     /// Opened by a click, so it stays until dismissed.
     popup_stays: bool = false
+    /// The menu an app was asked to open from the tray list.
+    tray_menu: TrayMenu = .None
     /// Changes whenever the popup's content does.
     popup_rev: u64 = 0
     /// The app under the pointer, and the screen it's on.
@@ -115,7 +120,7 @@ struct State {
     hover_done: bool = false
     hover_ticks: u64 = 0
     away_ticks: u64 = 0
-    drag: Option<(u64, i64)> = .None
+    drag: Option<Drag> = .None
     /// Moves progress bars of unknown length.
     pulse: u64 = 0
     /// Where the pointer was, for the creature that watches it.
@@ -183,8 +188,8 @@ fn toward(mut x: f32, to: f32, by: f32) -> bool {
     true
 }
 
-/// Moves the bars' ends and the notification in the box on to the time `now`. True if the bars need drawing
-/// again.
+/// Moves the bars' ends, the notification in the box and dragged apps on to the time `now`. True if the bars
+/// need drawing again.
 fn glide(mut s: State, now: u64) -> bool {
     let note_to = if s.toasts.note.id == 0 || s.toasts.leaving { 0.0f32 } else { 1.0f32 }
     // Nothing to see yet.
@@ -195,6 +200,7 @@ fn glide(mut s: State, now: u64) -> bool {
     // The first step after a rest is as short as the others.
     let dt = if s.lively { std.f32.min(0.034, passed.to_f64().to_f32() / 1000000000.0) } else { 1.0 }
     let moved = toward(mut s.toasts.slide, note_to, dt / SLIDE_S)
+    if glide_apps(mut s, dt) { moved = true }
     for n in 0..s.screens.len() {
         let to = ends_to(s.screens[n])
         if toward(mut s.screens[n].shut, to, dt / SHUT_S) { moved = true }
@@ -303,17 +309,11 @@ fn update(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Win, Native, s
         .SetQuiet(on) => if takes_over(s) { s.prefs.quiet = on } else { s.day.quiet = .Some(on); Native.notes_quiet(if on { 1 } else { 0 }) }
         .Pick(h) => { hide(mut s); pick(h, false); scan(mut s) }
         .Close(h) => close(h)
-        .Drag(i, slots) => { s.drag = .Some((i, slots)); hide(mut s); s.hover_done = true }
-        .Drop => {
-            if s.drag is .Some(d) {
-                move_app(mut s.apps, d.0, drop_index(d.0, d.1, s.apps.len()))
-                save_pins(s)
-            }
-            s.drag = .None
-        }
+        .Drag(i, by) => drag_app(mut s, i, by)
+        .Drop => if land(mut s) { save_pins(s) }
         .DragCancel => s.drag = .None
         .Key(vk) => { hide(mut s); Native.win_key(vk) }
-        .TrayClick(key, which) => { hide(mut s); s.hover_done = true; Native.tray_click(key, which) }
+        .TrayClick(key, which) => click_tray(mut s, key, which)
         .Volume(d) => { Native.volume(d, 0); Native.status(mut s.status); s.volume_ticks = 24 }
         .Mute => { hide(mut s); Native.volume(0, 1); Native.status(mut s.status); s.volume_ticks = 24 }
         .Open(t) => {

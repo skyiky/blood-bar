@@ -18,11 +18,12 @@ fn has_creature(s: State, app: Option<u64>) -> bool { app is .Some(i) && s.apps[
 fn face_of(s: State, n: u64, i: u64) -> Face {
     let c = s.screens[n]
     let on = s.active_app is .Some(k) && k == i
-    let pointed = s.hover is .Some(h) && h == i && s.hover_at == n
+    let held = held_app(s) is .Some(h) && h == i
+    let pointed = held || (s.hover is .Some(h) && h == i && s.hover_at == n)
     let calls = s.apps[i].flash || (s.prefs.unread && s.apps[i].badge_rev != 0)
     let grey = !s.prefs.color
     if !on && !pointed && !calls { return Face { grey } }
-    let (x, y): (i32, i32) = if s.lively && s.prefs.motion { gaze(cell_center(s.prefs, c, i), c.top + bar_h(s.prefs) / 2.0, s.cursor.x.to_f32() / c.scale, s.cursor.y.to_f32() / c.scale) } else { (0, 0) }
+    let (x, y): (i32, i32) = if s.lively && s.prefs.motion { gaze(cell_center(s.prefs, c, i) + cell_w(s.prefs) * s.apps[i].shift, c.top + bar_h(s.prefs) / 2.0, s.cursor.x.to_f32() / c.scale, s.cursor.y.to_f32() / c.scale) } else { (0, 0) }
     Face { mood: if on && s.blink_ticks > 0 { .Blink } else { .Awake }, active: on, grey, x, y }
 }
 

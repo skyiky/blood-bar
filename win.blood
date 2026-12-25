@@ -88,6 +88,7 @@ extern service Native {
     fn tray_icon(key: u64, size: u32, mut out: [u8]) -> u32 = "bar_tray_icon"
     fn tray_place(key: u64, x: i32, y: i32, w: i32, h: i32) = "bar_tray_place"
     fn tray_click(key: u64, which: u32) = "bar_tray_click"
+    fn tray_menu(list: u64) -> u32 = "bar_tray_menu"
     fn button(hwnd: u64, mut b: Button) = "bar_button"
     fn badge(hwnd: u64, size: u32, mut out: [u8]) -> u32 = "bar_badge"
 }
@@ -168,6 +169,8 @@ const OVER_BAR: u32 = 1
 const OVER_POPUP: u32 = 2
 const PRESSED_ELSEWHERE: u32 = 4
 const PRESSED_ESC: u32 = 8
+const MENU_OPEN: u32 = 1
+const MENU_POINTED: u32 = 2
 const PROGRESS_UNKNOWN: i32 = 1
 const PROGRESS_NORMAL: i32 = 2
 const PROGRESS_ERROR: i32 = 4

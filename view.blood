@@ -179,58 +179,70 @@ fn draw_progress(p: Button, cell: f32, pulse: u64, mut v: ui.View<Msg>) {
     }
 }
 
-fn draw_app(s: State, n: u64, i: u64, mut v: ui.View<Msg>) {
+/// What's on an app's button. `loose` means that it's drawn away from the button, which it can't ask if the
+/// pointer is on it. While it's dragged it's lifted a little.
+fn draw_button(s: State, n: u64, i: u64, loose: bool, mut v: ui.View<Msg>) {
+    let held = loose && held_app(s) is .Some(h) && h == i
+    let lit = held || (loose && s.hover is .Some(h) && h == i && s.hover_at == n)
+    let hover_opacity: Option<f32> = if loose { .None } else { .Some(1.0) }
     let a = s.apps[i]
     let look = look_of(a, n)
     let on = s.active_app is .Some(k) && k == i
-    let target = s.drag is .Some(d) && d.1 != 0 && drop_index(d.0, d.1, s.apps.len()) == i
     let running = !a.tasks.is_empty()
     let size = icon_w(s.prefs)
     let width = cell_w(s.prefs)
     let badge = badge_w(s.prefs)
-    let (top, between, _) = app_gaps(s.prefs, s.screens[n])
-    let bg: Option<ui.Color> = if target { .Some(ui.Color.from_rgb(0x3a3a40, 1.0)) } else if a.flash { .Some(ui.Color.from_rgb(0x4a0f1a, 1.0)) } else { .None }
-    let cell = v.style(ui.Style { bg, hover_bg: .Some(touched()), corners: .Sharp })
+    let scale = s.screens[n].scale
+    let (rest_top, rest_between, _) = app_gaps(s.prefs, s.screens[n])
+    let lift = if held { std.f32.min(rest_top, std.f32.round(scaled(s.prefs, 3) * scale) / scale) } else { 0.0 }
+    let (top, between) = (rest_top - lift, rest_between + lift)
     let icon = v.style(ui.Style {
-        opacity: if on || a.flash || (running && a.creature is .Some(_)) { 1.0 } else if running { 0.8 } else { 0.5 }
-        hover_opacity: .Some(1.0), inherit_hover: true
+        opacity: if on || lit || a.flash || (running && a.creature is .Some(_)) { 1.0 } else if running { 0.8 } else { 0.5 }
+        hover_opacity, inherit_hover: !loose
     })
     let dot = v.style(ui.Style { bg: .Some(if on || a.flash { ink() } else { quiet() }), corners: .Sharp })
-    v.stack_ix(i, ui.Box { w: .Fixed(width), h: .Fill, style: cell }) { mut v =>
-        draw_progress(a.progress, width, s.pulse, mut v)
-        v.col("app", ui.Box { h: .Fill, align: .Center }) { mut v =>
-            v.spacer("top", .Fixed(1.0), .Fixed(top))
-            if look.icon.is_none() {
-                v.text_box("letter", clip(a.name, 1), .Fixed(size), .Fixed(size), v.style(ui.Style { color: .Some(paper()), font: ui.Font.aligned(14.0, ui.FACE_MONO, .Center) }))
-            } else {
-                v.image_styled("icon", ui.Size { w: size, h: size }, look.icon, icon)
-            }
-            v.spacer("gap", .Fixed(1.0), .Fixed(between))
-            v.row("marks", ui.Box { w: .Hug, h: .Fixed(MARK_H), gap: 2.0 }) { mut v =>
-                if running {
-                    v.rect("one", ui.Box { w: .Fixed(scaled(s.prefs, if on { 12 } else { 4 })), h: .Fixed(MARK_H), style: dot })
-                    if a.tasks.len() > 1 { v.rect("two", ui.Box { w: .Fixed(scaled(s.prefs, 4)), h: .Fixed(MARK_H), style: dot }) }
-                }
-            }
+    if a.flash { v.rect("flash", ui.Box { w: .Fixed(width), h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x4a0f1a, 1.0)), corners: .Sharp }) }) }
+    draw_progress(a.progress, width, s.pulse, mut v)
+    v.col("app", ui.Box { h: .Fill, align: .Center }) { mut v =>
+        v.spacer("top", .Fixed(1.0), .Fixed(top))
+        if look.icon.is_none() {
+            v.text_box("letter", initial(a.name), .Fixed(size), .Fixed(size), v.style(ui.Style { color: .Some(paper()), font: ui.Font.aligned(14.0, ui.FACE_MONO, .Center) }))
+        } else {
+            v.image_styled("icon", ui.Size { w: size, h: size }, look.icon, icon)
         }
-        if !look.badge.is_none() {
-            v.row("badge", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left: 0.0, top: std.f32.max(0.0, top - badge / 4.0), right: std.f32.max(0.0, (width - size - badge) / 2.0), bottom: 0.0 } }) { mut v =>
-                v.image("mark", ui.Size { w: badge, h: badge }, look.badge)
+        v.spacer("gap", .Fixed(1.0), .Fixed(between))
+        v.row("marks", ui.Box { w: .Hug, h: .Fixed(MARK_H), gap: 2.0 }) { mut v =>
+            if running {
+                v.rect("one", ui.Box { w: .Fixed(scaled(s.prefs, if on { 12 } else { 4 })), h: .Fixed(MARK_H), style: dot })
+                if a.tasks.len() > 1 { v.rect("two", ui.Box { w: .Fixed(scaled(s.prefs, 4)), h: .Fixed(MARK_H), style: dot }) }
             }
         }
     }
+    if !look.badge.is_none() {
+        v.row("badge", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left: 0.0, top: std.f32.max(0.0, top - badge / 4.0), right: std.f32.max(0.0, (width - size - badge) / 2.0), bottom: 0.0 } }) { mut v =>
+            v.image("mark", ui.Size { w: badge, h: badge }, look.badge)
+        }
+    }
+}
+
+/// An app's button, which is empty while the apps are drawn by `draw_unsettled`.
+fn draw_app(s: State, n: u64, i: u64, empty: bool, mut v: ui.View<Msg>) {
+    let width = cell_w(s.prefs)
+    let hover_bg: Option<ui.Color> = if empty { .None } else { .Some(touched()) }
+    let cell = v.style(ui.Style { hover_bg, corners: .Sharp })
+    v.stack_ix(i, ui.Box { w: .Fixed(width), h: .Fill, style: cell }) { mut v => if !empty { draw_button(s, n, i, false, mut v) } }
     v.on_click(.Click(i))
     v.on_drag { ev =>
-        let slots = (ev.dx / width + if ev.dx < 0.0 { -0.5 } else { 0.5 }).to_i64()
         match ev.kind {
             .Move => match s.drag {
-                .Some(d) => if d.1 == slots { .None } else { .Some(.Drag(i, slots)) }
-                .None => if slots == 0 { .None } else { .Some(.Drag(i, slots)) }
+                .Some(d) => if d.lost { .None } else { .Some(.Drag(i, ev.dx / width)) }
+                .None => if std.f32.abs(ev.dx) < DRAG_FROM { .None } else { .Some(.Drag(i, ev.dx / width)) }
             }
             // Blood never sends the click of a draggable control, so a press that didn't move is one.
-            .End => if s.drag is .Some(d) && d.1 != 0 { .Some(.Drop) } else { .Some(.Click(i)) }
+            .End => if s.drag is .None { .Some(.Click(i)) } else { .Some(.Drop) }
             .Cancel => .Some(.DragCancel)
-            .Start => .None
+            // A drag has no end if its button went away.
+            .Start => if s.drag is .None { .None } else { .Some(.DragCancel) }
         }
     }
     v.on_input { move e =>
@@ -244,6 +256,29 @@ fn draw_app(s: State, n: u64, i: u64, mut v: ui.View<Msg>) {
             }
             _ => .Pass
         }
+    }
+}
+
+/// The apps while they're not in their places, on top of their empty buttons. The one being dragged is in
+/// front of the others.
+fn draw_unsettled(s: State, n: u64, mut v: ui.View<Msg>) {
+    let c = s.screens[n]
+    let width = cell_w(s.prefs)
+    v.col("unsettled", ui.Box { h: .Fill }) { mut v =>
+        v.stack("apps", ui.Box { h: .Fill }) { mut v =>
+            for front in [false, true] {
+                for i in 0..s.apps.len() {
+                    let held = held_app(s) is .Some(h) && h == i
+                    if held != front { continue }
+                    let x = apps_x(s.prefs) + width * (i.to_f32() + s.apps[i].shift)
+                    v.row_ix(i, ui.Box { h: .Fill }) { mut v =>
+                        v.spacer("to", .Fixed(std.f32.round(x * c.scale) / c.scale), .Fixed(1.0))
+                        v.stack("button", ui.Box { w: .Fixed(width), h: .Fill }) { mut v => draw_button(s, n, i, true, mut v) }
+                    }
+                }
+            }
+        }
+        v.spacer("edge", .Fixed(1.0), .Fixed(edge_h(s.prefs, c)))
     }
 }
 
@@ -321,6 +356,7 @@ fn draw_strip(s: State, n: u64, mut v: ui.View<Msg>) {
     let gap = scaled(s.prefs, 16)
     let (box_x, box_w) = prompt_spot(s, c)
     let room = box_x - apps_end(s) - gap
+    let moving = unsettled(s)
     draw_glass(s.prefs, c, mut v)
     v.col("bar", ui.Box { h: .Fill }) { mut v =>
         v.row("strip", ui.Box { h: .Fill, align: .Center }) { mut v =>
@@ -330,7 +366,7 @@ fn draw_strip(s: State, n: u64, mut v: ui.View<Msg>) {
             }
             v.on_click(.Key(VK_TAB))
             v.spacer("lead", .Fixed(scaled(s.prefs, 10)), .Fixed(1.0))
-            for i in 0..count { draw_app(s, n, i, mut v) }
+            for i in 0..count { draw_app(s, n, i, moving, mut v) }
             v.spacer("mid", .Fixed(gap), .Fixed(1.0))
             // As wide as the space before the box, which stays put when the title changes.
             v.row("window", ui.Box { w: .Fixed(std.num.max(0.0, box_x - apps_end(s))), h: .Fill, align: .Center }) { mut v =>
@@ -359,6 +395,7 @@ fn draw_strip(s: State, n: u64, mut v: ui.View<Msg>) {
         }
         v.spacer("edge", .Fixed(1.0), .Fixed(edge_h(s.prefs, c)))
     }
+    if moving { draw_unsettled(s, n, mut v) }
     if c.blood.flowing { draw_blood(c.blood, basin_of(s.prefs, c), ends(s.prefs, c, 1.0), mut v) }
 }
 

@@ -1,0 +1,76 @@
+/// Dragging an app along the bar. It stays under the pointer while the others make room, and the order
+/// changes when it's let go.
+namespace bar
+
+/// How far the pointer moves with the button down before it's a drag and not a click, in points.
+const DRAG_FROM: f32 = 5.0
+/// How quickly apps get to their place: the share of the way left that they'd cover in a second.
+const DRAG_PACE: f32 = 18.0
+
+/// `by` is how far the pointer has moved, counted in buttons. `lost` means that the app is gone, so the rest
+/// of the drag does nothing.
+@derive(Copy) struct Drag { from: u64, by: f32, lost: bool = false }
+
+/// The app being dragged.
+fn held_app(s: State) -> Option<u64> { if s.drag is .Some(d) && !d.lost { .Some(d.from) } else { .None } }
+
+/// Where the app being dragged would land.
+fn landing(d: Drag, count: u64) -> u64 { drop_index(d.from, std.f32.round(d.by).to_i64(), count) }
+
+/// How far from its own place an app belongs during a drag, counted in buttons.
+fn shift_of(drag: Option<Drag>, count: u64, i: u64) -> f32 {
+    let .Some(d) = drag else { return 0.0 }
+    if d.lost { return 0.0 }
+    // It can't leave the row.
+    if i == d.from { return std.num.clamp(d.by, -d.from.to_f32(), (count - 1 - d.from).to_f32()) }
+    let to = landing(d, count)
+    if i > d.from && i <= to { -1.0 } else if i < d.from && i >= to { 1.0 } else { 0.0 }
+}
+
+/// Apps aren't in their places, because of a drag or just after one.
+fn unsettled(s: State) -> bool {
+    if held_app(s) is .Some(_) { return true }
+    for a in s.apps { if a.shift != 0.0 { return true } }
+    false
+}
+
+fn drag_app(mut s: State, i: u64, by: f32) {
+    if s.drag is .None { hide(mut s) }
+    s.hover_done = true
+    s.drag = .Some(Drag { from: i, by })
+    s.apps[i].shift = shift_of(s.drag, s.apps.len(), i)
+}
+
+/// Moves the apps closer to where they belong. True if one moved.
+fn glide_apps(mut s: State, dt: f32) -> bool {
+    let moved = false
+    for i in 0..s.apps.len() {
+        let to = shift_of(s.drag, s.apps.len(), i)
+        let left = to - s.apps[i].shift
+        if left == 0.0 { continue }
+        s.apps[i].shift = if std.f32.abs(left) < 0.01 { to } else { s.apps[i].shift + left * std.f32.min(1.0, dt * DRAG_PACE) }
+        moved = true
+    }
+    moved
+}
+
+/// Lets go of the app. Returns whether the order changed.
+fn land(mut s: State) -> bool {
+    let drag = s.drag
+    s.drag = .None
+    let .Some(d) = drag else { return false }
+    if d.lost { return false }
+    let count = s.apps.len()
+    let to = landing(d, count)
+    s.hover_done = true
+    if to == d.from { return false }
+    let used = if s.active_app is .Some(k) { s.apps[k].id.clone() } else { "" }
+    // Everything glides on from where it's drawn now.
+    for i in 0..count { s.apps[i].shift += i.to_f32() }
+    move_app(mut s.apps, d.from, to)
+    for i in 0..count { s.apps[i].shift -= i.to_f32() }
+    s.active_app = find_app(s.apps, used)
+    // The pointer is still on it, unless it went past the end of the row.
+    s.hover = if s.hover is .Some(_) && std.f32.abs(d.by - (to.to_f32() - d.from.to_f32())) <= 0.5 { .Some(to) } else { .None }
+    true
+}

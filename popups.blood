@@ -6,6 +6,7 @@ fn show(mut s: State, popup: Popup, stays: bool) {
     s.popup = popup
     if !(popup is .None) { s.at = s.over }
     s.popup_stays = stays
+    s.tray_menu = .None
     s.sliding = false
     s.popup_rev += 1
     s.away_ticks = 0
@@ -34,8 +35,9 @@ fn follow(mut s: State) {
 /// Opens previews on hover, and closes the popup when the pointer leaves or clicks elsewhere.
 fn watch_pointer(mut s: State) needs { Win, Native } {
     let at = Native.pointer(s.popup_hwnd)
-    // A slider can be dragged past the edge of the panel.
-    let closes = if s.sliding { PRESSED_ESC } else { PRESSED_ELSEWHERE | PRESSED_ESC }
+    let menu = if s.tray_menu is .None { 0u32 } else { Native.tray_menu(s.popup_hwnd) }
+    // A slider can be dragged past the edge of the panel, and an app's menu takes its own clicks and Esc.
+    let closes = if follow_menu(mut s, at, menu) { 0u32 } else if s.sliding { PRESSED_ESC } else { PRESSED_ELSEWHERE | PRESSED_ESC }
     if at & closes != 0 { hide(mut s); s.hover_done = true }
     if at & OVER_BAR == 0 { s.hover = .None }
     s.toasts.near = at & OVER_POPUP != 0
@@ -112,6 +114,35 @@ fn open_tray(mut s: State, x: i64) needs { Native } {
     let c = s.screens[s.over]
     for t in s.tray { Native.tray_place(t.key, px_of(c, c.left + x.to_f32() - w / 2.0), px_of(c, c.top), px_of(c, w), px_of(c, whole_h(s.prefs, c))) }
     show(mut s, .TrayList(x), true)
+}
+
+/// Passes a click on to a tray icon's app. The list closes, unless the app is about to open its menu.
+fn click_tray(mut s: State, key: u64, which: u32) needs { Native } {
+    if which == 1 {
+        s.tray_menu = .Asked
+        s.away_ticks = 0
+        // Forgets this click, which would count as one elsewhere once the menu is under the pointer.
+        let _ = Native.pointer(s.popup_hwnd)
+    } else {
+        hide(mut s)
+        s.hover_done = true
+    }
+    Native.tray_click(key, which)
+}
+
+/// Closes the tray list together with the menu an app opened from it. `at` is what the pointer does, and
+/// `menu` is the app's menu. True while that menu is open and in use.
+fn follow_menu(mut s: State, at: u32, menu: u32) -> bool {
+    if menu & MENU_OPEN != 0 {
+        s.tray_menu = .Open
+        s.away_ticks = 0
+        return at & PRESSED_ELSEWHERE == 0 || menu & MENU_POINTED != 0
+    }
+    if !(s.tray_menu is .Open) { return false }
+    // On the list, the menu may have closed because another app is being right-clicked.
+    s.away_ticks += 1
+    if at & OVER_POPUP == 0 || s.away_ticks >= AWAY_TICKS { hide(mut s) }
+    false
 }
 
 fn show_app(mut s: State, i: u64) {

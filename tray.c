@@ -6,6 +6,7 @@
 //
 // The message formats are undocumented but have been stable since Windows 7.
 #include "native.h"
+#include <dwmapi.h>
 #include <shellapi.h>
 #include <shlwapi.h>
 #include <stdio.h>
@@ -19,6 +20,7 @@
 #define MAX_BUTTONS 128
 #define TICK_MS 100
 #define MAX_ASKS 16
+#define MAX_OLD 64
 #define GUARD_ARG L" --guard "
 
 // Sent to the window named by BAND_PROP.
@@ -531,6 +533,63 @@ static void tell(const Icon *t, UINT m) {
     else SendNotifyMessageW(t->hwnd, t->callback, t->uid, m);
 }
 
+// The app that was last clicked, and its windows at that time. Used only by the bar's own thread.
+static struct { DWORD pid; HWND old[MAX_OLD]; int n; } g_clicked;
+
+typedef struct { HWND menu; bool native; } MenuSearch;
+
+static bool is_shown(HWND h) {
+    DWORD pid = 0, cloaked = 0;
+    RECT r;
+    GetWindowThreadProcessId(h, &pid);
+    if (pid != g_clicked.pid || !IsWindowVisible(h) || !GetWindowRect(h, &r) || IsRectEmpty(&r)) return false;
+    return FAILED(DwmGetWindowAttribute(h, DWMWA_CLOAKED, &cloaked, sizeof cloaked)) || !cloaked;
+}
+
+static BOOL CALLBACK note_old(HWND h, LPARAM l) {
+    (void)l;
+    if (g_clicked.n < MAX_OLD && is_shown(h)) g_clicked.old[g_clicked.n++] = h;
+    return TRUE;
+}
+
+// Many apps draw their own menu: a new window without a title or an edge to drag.
+static BOOL CALLBACK find_menu(HWND h, LPARAM l) {
+    MenuSearch *s = (MenuSearch *)l;
+    wchar_t name[32] = L"";
+    if (!is_shown(h)) return TRUE;
+    GetClassNameW(h, name, 32);
+    if (!wcscmp(name, L"#32768")) { *s = (MenuSearch){h, true}; return FALSE; }
+    if (!wcscmp(name, L"tooltips_class32") || (GetWindowLongPtrW(h, GWL_STYLE) & (WS_DLGFRAME | WS_THICKFRAME))) return TRUE;
+    for (int i = 0; i < g_clicked.n; i++) if (g_clicked.old[i] == h) return TRUE;
+    if (!s->menu) s->menu = h;
+    return TRUE;
+}
+
+static void before_click(HWND app) {
+    g_clicked.pid = 0;
+    g_clicked.n = 0;
+    GetWindowThreadProcessId(app, &g_clicked.pid);
+    EnumWindows(note_old, 0);
+}
+
+// Bit 0: the app that was last clicked has a menu open. Bit 1: the pointer is over one of its windows.
+uint32_t bar_tray_menu(uint64_t list) {
+    MenuSearch s = {0};
+    if (!g_clicked.pid) return 0;
+    // Some apps show the same window again for their next menu.
+    for (int i = g_clicked.n; i-- > 0;) if (!is_shown(g_clicked.old[i])) g_clicked.old[i] = g_clicked.old[--g_clicked.n];
+    EnumWindows(find_menu, (LPARAM)&s);
+    if (!s.menu) return 0;
+    // The list stays above other windows, but not above the menu.
+    if (!s.native && !(GetWindowLongPtrW(s.menu, GWL_EXSTYLE) & WS_EX_TOPMOST) && GetWindowLongPtrW((HWND)list, GWL_EXSTYLE) & WS_EX_TOPMOST)
+        SetWindowPos((HWND)list, s.menu, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    POINT p;
+    DWORD pid = 0;
+    GetCursorPos(&p);
+    GetWindowThreadProcessId(WindowFromPoint(p), &pid);
+    return pid == g_clicked.pid ? 3u : 1u;
+}
+
 // Button 0 is left, 1 right, 2 middle.
 void bar_tray_click(uint64_t key, uint32_t which) {
     static uint64_t last_key;
@@ -543,10 +602,9 @@ void bar_tray_click(uint64_t key, uint32_t which) {
     last_key = twice ? 0 : key;
     last_which = which;
     last_at = now;
+    before_click(t.hwnd);
     // The app needs this to bring its menu or window to the front.
-    DWORD pid = 0;
-    GetWindowThreadProcessId(t.hwnd, &pid);
-    AllowSetForegroundWindow(pid);
+    AllowSetForegroundWindow(g_clicked.pid);
     UINT down = WM_LBUTTONDOWN + which * 3;
     tell(&t, twice ? down + 2 : down);
     tell(&t, down + 1);

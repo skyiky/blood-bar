@@ -8,13 +8,13 @@ A flat taskbar for the top of every screen, written in Blood, where each app is 
 | Hover | See live previews. Click one to switch, or its x to close it. |
 | Middle-click or Shift+click | Open a new window. Middle-click a preview to close that window. |
 | Right-click an app | Pin, unpin, close, run as administrator |
-| Drag an app | Reorder it |
+| Drag an app | Reorder it. The others make room, and the order changes when you let go |
 | Click the box or press the Windows key | Open an app, or ask OpenCode something |
 | Click Wi-Fi, volume or battery | Open quick settings |
 | Click the clock | Open the calendar and your notifications |
 | Right-click Wi-Fi, volume, battery or the clock | Open its settings |
 | Scroll or middle-click Wi-Fi, volume or battery | Change the volume, or mute |
-| Click the arrow | List the tray icons. Click or right-click one as you would on the Windows taskbar. |
+| Click the arrow | List the tray icons. Click or right-click one as you would on the Windows taskbar. The list stays open next to a menu, and closes with it. |
 | Click an empty part | Spatter some blood |
 | Right-click an empty part | Bar menu: preferences, custom icons, quit |
 
@@ -116,6 +116,7 @@ shot request
 | `pictures.blood` | Icons, creatures, badges and live previews |
 | `store.blood` | Loading and saving pins, preferences and the open question |
 | `apps.blood` | Grouping, ordering and pins |
+| `drag.blood` | Dragging an app to another place |
 | `creatures.blood` | The creatures, which app gets which, and their faces |
 | `paint.blood` | Turns SVG paths into pictures |
 | `icons.blood` | Greyscale conversion |

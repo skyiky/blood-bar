@@ -19,6 +19,8 @@ struct App {
     /// Its pictures, for each screen.
     looks: Vec<Look> = []
     progress: Button = Button {}
+    /// How far from its place it's drawn, counted in buttons, while apps are being moved.
+    shift: f32 = 0.0
     tasks: Vec<Task> = []
 }
 
@@ -162,6 +164,12 @@ fn parse_pins(text: str) -> Vec<App> {
 
 /// Store apps can't be started as administrator, and neither can File Explorer.
 fn can_elevate(a: App) -> bool { !a.id.contains("!") && a.id != "Microsoft.Windows.Explorer" }
+
+fn initial(name: str) -> str {
+    let end: u64 = 0
+    while end < name.len() { end += 1; if name.floor_char_boundary(end) == end { break } }
+    name[0..end].clone()
+}
 
 fn clip(title: str, max: u64) -> str {
     if title.len() <= max { return title.clone() }
