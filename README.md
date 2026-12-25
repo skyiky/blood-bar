@@ -24,7 +24,7 @@ A crimson mark is the active app. A dark red button wants attention. A button th
 
 The window title is off at first. Turned on in the preferences, it's next to the apps: what the window in use shows, such as a page or a file, and then where it belongs. The app's name is left out, as its creature already tells. A crimson dot means unsaved changes.
 
-The bar is one piece of dark glass that gets lighter towards the bottom and ends in a lit rim. A small gap with a soft shadow separates it from the windows below. Its sides lean in from the corners of the screen to the rounded lower corners. Blood that lands there shines through in red until it dries.
+The bar is one piece of dark glass that gets lighter towards the bottom and ends in a lit rim. A small gap with a soft shadow separates it from the windows below. Its sides lean in from the corners of the screen to the rounded lower corners. While a window is maximized they close: they straighten until the bar fills the corners, and the gap turns into a thin black line, so the desktop doesn't show through. Afterwards both go back. Blood that lands there shines through in red until it dries.
 
 ## The box
 
@@ -50,7 +50,11 @@ The calendar turns its months with the arrows, the arrow keys or the mouse wheel
 
 Below it are the notifications Windows collected, grouped by app with the newest first. Click one to go to its app, or its x to dismiss it in Windows too. A crimson dot next to the clock means something arrived since you last looked. Notifications are only read, never saved.
 
-Windows still shows the banners that pop up in the corner, unless **Do not disturb** is on. Windows doesn't let the bar press a notification's buttons or tell it what exactly the notification was about, so those need the link to Windows' own list.
+A new notification appears in the box in the middle of the bar for six seconds. Point at it to keep it there and read all of it, click it to go to its app, or click its x to dismiss it. If several arrive at once, the newest three take turns. It never appears under the pointer, or while the box or a menu is open. With **Do not disturb** on, only the dot tells.
+
+For this, the bar keeps Windows' own do not disturb on, so notifications make no sound. Windows still shows what it always lets through, such as calls and reminders. Turning do not disturb on or off in Windows changes the bar's switch too. When the bar quits, is killed or you sign out, Windows gets the bar's setting. Only a power cut can leave do not disturb on until the bar runs again. To have Windows' pop-ups back, turn off **Show new notifications in the bar** in Preferences. Apps whose pop-ups are off in Windows don't get one here either.
+
+Windows doesn't let the bar press a notification's buttons or tell it what exactly the notification was about, so those need the link to Windows' own list.
 
 ## The Windows taskbar
 
@@ -58,7 +62,7 @@ The bar hides it but keeps it running, because tray icons, badges and notificati
 
 ## Preferences
 
-Right-click an empty part of the bar and choose **Preferences**. Drag anywhere on a slider, or scroll over it. **Size** scales the whole bar together: its height, icons, text and badges. **Spacing** is the room between icons. The bar changes as you drag, and other windows move to fit when you let go. The proportions are in `prefs.blood`, where 100% is a bar 42 points high, plus 3 for its rim, with 30 point icons and 13 point text. The switches cover creatures, their colors and movement, the window title, the blood that drips from the mouse, the Windows key, the Windows taskbar and starting at login. The blood also stays off when animations are turned off in Windows.
+Right-click an empty part of the bar and choose **Preferences**. Drag anywhere on a slider, or scroll over it. **Size** scales the whole bar together: its height, icons, text and badges. **Spacing** is the room between icons. The bar changes as you drag, and other windows move to fit when you let go. The proportions are in `prefs.blood`, where 100% is a bar 42 points high, plus 3 for its rim, with 30 point icons and 13 point text. The switches cover creatures, their colors and movement, the window title, the blood that drips from the mouse, the Windows key, the Windows taskbar, new notifications and starting at login. The blood also stays off when animations are turned off in Windows.
 
 Everything except starting at login is saved in `%LOCALAPPDATA%\BloodBar\settings.txt`.
 
@@ -121,9 +125,10 @@ shot request
 | `needs.blood` | Permissions and questions from OpenCode: reading, showing and answering them |
 | `quick.blood` | The quick settings panel: volume, brightness and Wi-Fi |
 | `day.blood` | The panel behind the clock: the calendar and the notifications |
+| `toast.blood` | New notifications in the box |
 | `win.blood` | Win32 calls and window filtering |
 | `native.c` | What Blood can't reach yet: right and middle clicks, COM (icons, app IDs, volume) and live previews |
-| `notes.c` | Reads and dismisses Windows' notifications, and switches do not disturb |
+| `notes.c` | Reads and dismisses Windows' notifications, and keeps do not disturb on for the bar |
 | `opencode.c` | Runs the `opencode` command in the background, and opens sessions in the terminal |
 | `panels.c` | What the box and quick settings need from Windows: the app list, the Windows key, brightness, power and Wi-Fi |
 | `tray.c` | Tray icons, badges and progress from other apps |

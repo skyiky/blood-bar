@@ -838,6 +838,14 @@ test "blood reddens only the glass around it, and the glass ends up as it was" {
     assert g.px == clean
 }
 
+test "above a maximized window it's black all the way, and otherwise only the shadow" {
+    for i in 0..4u64 {
+        let d = 0.0 - i.to_f32() - 0.5
+        assert seam(d, 3.0, 0.0) == shadow(d, 3.0) && seam(d, 3.0, 1.0) > 0.999
+        assert seam(d, 3.0, 0.5) > seam(d, 3.0, 0.0) && seam(d, 3.0, 0.5) < 1.0
+    }
+}
+
 test "the shadow follows the bar's shape and stays off it" {
     let cut = cut_of(45.0, 24.0, 20.0)
     let at = [(500.0f32, 2.0f32), (30.0f32, 30.0f32), (500.0f32, -0.5f32), (4.0f32, 30.0f32), (500.0f32, -9.0f32), (500.0f32, -18.0f32)]
@@ -900,7 +908,7 @@ test "turning months crosses years, and the page starts on the week's first day"
 }
 
 fn some_notes() -> str {
-    "allowed\t0\n5\t100\t2026-12-23\t09:05\tmail!App\tMail\tAnna\u{0B}Lunch?\u{0B}At noon\n6\t300\t2026-12-24\t10:00\tchat\tChat\tBob\u{0B}Hi\n7\t200\t2026-12-24\t09:00\tmail!App\tMail\tCarl\u{0B}\n"
+    "allowed\t0\n5\t100\t2026-12-23\t09:05\t1\tmail!App\tMail\tAnna\u{0B}Lunch?\u{0B}At noon\n6\t300\t2026-12-24\t10:00\t1\tchat\tChat\tBob\u{0B}Hi\n7\t200\t2026-12-24\t09:00\t1\tmail!App\tMail\tCarl\u{0B}\n"
 }
 
 test "notifications are grouped by app, with the newest first" {
@@ -922,7 +930,7 @@ test "the dot shows only for notifications that came after the last look" {
     d.seen = newest(d)
     assert !has_news(d)
     // Removing some isn't news.
-    let _ = take_notes(mut d, "allowed\t0\n5\t100\t2026-12-23\t09:05\tmail!App\tMail\tAnna\u{0B}Lunch?\n")
+    let _ = take_notes(mut d, "allowed\t0\n5\t100\t2026-12-23\t09:05\t1\tmail!App\tMail\tAnna\u{0B}Lunch?\n")
     assert d.notes.len() == 1 && !has_news(d)
 }
 
@@ -930,14 +938,157 @@ test "odd lists of notifications do no harm, and the list can't be scrolled past
     let d = Day {}
     let _ = take_notes(mut d, "denied\t-1\n")
     assert d.denied && d.quiet is .None && notes_note(d) == "Allow access to notifications"
-    let _ = take_notes(mut d, "allowed\t1\nx\ty\n1\t2\tnever\t?\t\t\t\n")
+    let _ = take_notes(mut d, "allowed\t1\nx\ty\n1\t2\tnever\t?\t\t\t\t\n")
     assert !d.denied && d.quiet == .Some(true) && d.notes.len() == 1 && d.notes[0].name == "Unknown app"
     let many = "allowed\t0"
-    for i in 1..30 { many.push("\n$i\t$i\t2026-12-24\t10:00\ta\tA\tT\u{0B}one") }
+    for i in 1..30 { many.push("\n$i\t$i\t2026-12-24\t10:00\t1\ta\tA\tT\u{0B}one") }
     let _ = take_notes(mut d, many)
     scroll_notes(mut d, 1000)
     assert d.top == note_rows(d).len() - NOTE_ROWS
     let tall = day_height(d)
     scroll_notes(mut d, -1000)
     assert d.top == 0 && day_height(d) == tall
+}
+
+test "closing the ends moves them straight into the corners, and opening them puts them back" {
+    let s = State { width: 1920.0, scale: 1.5 }
+    let open = ends(s, 1.0)
+    assert open.middle > 24.0
+    let last = open.middle
+    for i in 1..11u64 {
+        s.shut = i.to_f32() / 10.0
+        let now = ends(s, 1.0).middle
+        assert now < last
+        last = now
+    }
+    assert last == 0.0
+}
+
+test "closed, the bar is solid into the corners, with the same rim everywhere" {
+    let g = Glass { w: 1920, h: 45, cut: cut_of(45.0, 0.0, 0.0), px: std.Vec.filled<u8>(1920 * 45 * 4, 0) }
+    polish(mut g, [], 1.5, 1.0, 0, 1920, 0)
+    for x in 0..1920u64 {
+        for y in 0..45u64 { assert alpha_at(g, x, y) == 255 }
+        assert shade(g, x, 0) <= 11 && shade(g, x, 43) > 60
+    }
+}
+
+test "only the ends change while they move" {
+    let s = State { width: 640.0, scale: 1.5 }
+    let n = ends_w(s)
+    let tall = whole_h(s) * 1.5
+    for i in 0..11u64 {
+        s.shut = i.to_f32() / 10.0
+        let cut = ends(s, 1.5)
+        for y in 0..tall.to_u64() {
+            let (d, down) = to_edge(cut, n.to_f32() + 0.5, tall - y.to_f32() - 0.5)
+            assert d >= 0.5 && (d == tall - y.to_f32() - 0.5 || y.to_f32() < tall / 2.0) && down <= 1.0
+        }
+    }
+}
+
+test "what slides arrives exactly, and can turn around on the way" {
+    let x: f32 = 0.0
+    let steps: u64 = 0
+    while toward(mut x, 1.0, 0.1) { steps += 1 }
+    assert x == 1.0 && steps >= 10 && steps <= 11
+    assert toward(mut x, 0.0, 0.3) && x > 0.6 && toward(mut x, 1.0, 5.0) && x == 1.0 && !toward(mut x, 1.0, 0.1)
+}
+
+fn note_line(id: i64, pops_up: bool) -> str { "\n$id\t$id\t2026-12-24\t10:00\t${if pops_up { "1" } else { "0" }}\tmail\tMail\tTitle $id\u{0B}Text" }
+
+/// A bar that has seen the first list and shows new ones itself.
+fn toast_bar() -> State {
+    let s = State { width: 1920.0 }
+    let _ = take_notes(mut s.day, "allowed\t1${note_line(1, true)}")
+    collect_toasts(mut s)
+    s
+}
+
+fn arrive(mut s: State, ids: Vec<i64>) {
+    let text = "allowed\t1"
+    for id in ids { text.push(note_line(id, id != 13)) }
+    if take_notes(mut s.day, text) { collect_toasts(mut s) }
+}
+
+test "new notifications pop up one after another, but not the ones from before" {
+    let s = toast_bar()
+    assert s.toasts.queue.is_empty()
+    // Windows' pop-ups are turned off for the one with ID 13.
+    arrive(mut s, [1, 2, 3, 13])
+    assert s.toasts.queue.len() == 2
+    watch_toast(mut s, 50, false)
+    assert s.toasts.note.id == 2 && s.toasts.left == TOAST_SHORT_MS
+    watch_toast(mut s, TOAST_SHORT_MS, false)
+    assert s.toasts.leaving
+    s.toasts.note = Note { id: 0 }
+    s.toasts.leaving = false
+    watch_toast(mut s, 50, false)
+    assert s.toasts.note.id == 3 && s.toasts.left == TOAST_MS && s.toasts.queue.is_empty()
+    // Of many at once, the newest three do.
+    arrive(mut s, [1, 2, 3, 21, 22, 23, 24, 25])
+    assert s.toasts.queue.len() == 3 && s.toasts.queue[0].id == 23 && s.toasts.queue[2].id == 25
+}
+
+test "a notification waits for the pointer to leave the box, and gives up after a while" {
+    let s = toast_bar()
+    arrive(mut s, [1, 2])
+    watch_toast(mut s, 50, true)
+    assert s.toasts.note.id == 0
+    s.panel = .Prompt
+    watch_toast(mut s, 50, false)
+    assert s.toasts.note.id == 0
+    s.panel = .None
+    watch_toast(mut s, 50, false)
+    assert s.toasts.note.id == 2
+    // The pointer keeps it, and shows all of its text.
+    for _ in 0..200 { watch_toast(mut s, 50, true) }
+    assert !s.toasts.leaving && s.popup is .Note
+    watch_toast(mut s, TOAST_LINGER_MS + TOAST_MS, false)
+    assert s.toasts.leaving && s.popup is .None
+    let late = toast_bar()
+    arrive(mut late, [1, 2])
+    for _ in 0..400 { watch_toast(mut late, 50, true) }
+    watch_toast(mut late, 50, false)
+    assert late.toasts.note.id == 0 && late.toasts.queue.is_empty()
+}
+
+test "nothing pops up with do not disturb, with the setting off, or while Windows still does it" {
+    let calm = toast_bar()
+    calm.prefs.quiet = true
+    arrive(mut calm, [1, 2])
+    assert calm.toasts.queue.is_empty() && is_quiet(calm) == .Some(true) && has_news(calm.day)
+    let off = toast_bar()
+    off.prefs.popups = false
+    arrive(mut off, [1, 2])
+    assert off.toasts.queue.is_empty()
+    let early = toast_bar()
+    if take_notes(mut early.day, "allowed\t0${note_line(2, true)}") { collect_toasts(mut early) }
+    assert early.toasts.queue.is_empty()
+    // Without access the switch is Windows' own.
+    let _ = take_notes(mut early.day, "denied\t1\n")
+    assert !takes_over(early) && !early.prefs.quiet && is_quiet(early) == .Some(true)
+    // Turning it off later doesn't bring old ones up.
+    calm.prefs.quiet = false
+    arrive(mut calm, [1, 2, 3])
+    assert calm.toasts.queue.len() == 1 && calm.toasts.queue[0].id == 3 && is_quiet(calm) == .Some(false)
+}
+
+test "a notification that's gone from the list leaves the box" {
+    let s = toast_bar()
+    arrive(mut s, [1, 2])
+    watch_toast(mut s, 50, false)
+    arrive(mut s, [1])
+    watch_toast(mut s, 50, false)
+    assert s.toasts.leaving
+}
+
+test "a notification fits in one line, and its card shows the rest" {
+    let n = Note { id: 1, name: "Mail", title: "Anna", body: "Lunch?\nAt noon" }
+    assert toast_caption(n, false).main == "Anna" && toast_caption(n, true).main == "Mail: Anna"
+    assert toast_caption(Note { id: 1, name: "Mail", body: "Hi" }, false).main == "Mail"
+    let long = Note { id: 1, title: "T", body: std.text.repeat("many words ", 200) }
+    let (title, body) = card_lines(long)
+    assert title.len() == 1 && body.len() == TOAST_LINES && body[TOAST_LINES - 1].text.ends_with("...")
+    assert card_height(long) == POPUP_PAD * 2.0 + NOTE_ROW_H * 10.0
 }

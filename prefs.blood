@@ -19,11 +19,15 @@ namespace bar
     win_key: bool = true
     /// Keeps the Windows taskbar from appearing.
     hide_taskbar: bool = true
+    /// New notifications appear in the bar instead of in Windows' pop-ups.
+    popups: bool = true
+    /// They don't for now. This is switched where the notifications are.
+    quiet: bool = false
 }
 
 @derive(Copy, Eq) enum Size { Bar, Spacing }
 
-@derive(Copy, Eq) enum Toggle { Creatures, Color, Motion, Unread, Title, Drip, WinKey, HideTaskbar, Login }
+@derive(Copy, Eq) enum Toggle { Creatures, Color, Motion, Unread, Title, Drip, WinKey, HideTaskbar, Popups, Quiet, Login }
 
 /// The bar height shown as 100%.
 const FULL_SIZE: i64 = 42
@@ -77,6 +81,8 @@ fn is_on(p: Prefs, t: Toggle) -> bool {
         .Drip => p.drip
         .WinKey => p.win_key
         .HideTaskbar => p.hide_taskbar
+        .Popups => p.popups
+        .Quiet => p.quiet
         .Login => false
     }
 }
@@ -91,6 +97,8 @@ fn with_toggle(p: Prefs, t: Toggle, on: bool) -> Prefs {
         .Drip => Prefs { drip: on, ..p }
         .WinKey => Prefs { win_key: on, ..p }
         .HideTaskbar => Prefs { hide_taskbar: on, ..p }
+        .Popups => Prefs { popups: on, ..p }
+        .Quiet => Prefs { quiet: on, ..p }
         .Login => p
     }
 }
@@ -122,12 +130,14 @@ fn toggle_key(t: Toggle) -> str {
         .Drip => "drip"
         .WinKey => "winkey"
         .HideTaskbar => "hidetaskbar"
+        .Popups => "popups"
+        .Quiet => "quiet"
         .Login => "login"
     }
 }
 
 fn all_sizes() -> Vec<Size> { [.Bar, .Spacing] }
-fn saved_toggles() -> Vec<Toggle> { [.Creatures, .Color, .Motion, .Unread, .Title, .Drip, .WinKey, .HideTaskbar] }
+fn saved_toggles() -> Vec<Toggle> { [.Creatures, .Color, .Motion, .Unread, .Title, .Drip, .WinKey, .HideTaskbar, .Popups, .Quiet] }
 
 /// One "name=value" line each.
 fn prefs_text(p: Prefs) -> str {
@@ -168,6 +178,7 @@ fn pref_rows() -> Vec<PrefRow> {
         .Switch { toggle: .Drip, label: "Drip blood from the mouse", gap: false }
         .Switch { toggle: .WinKey, label: "Windows key opens the prompt", gap: false }
         .Switch { toggle: .HideTaskbar, label: "Hide the Windows taskbar", gap: false }
+        .Switch { toggle: .Popups, label: "Show new notifications in the bar", gap: false }
         .Switch { toggle: .Login, label: "Start at login", gap: false }
         .Reset
     ]

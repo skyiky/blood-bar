@@ -343,6 +343,8 @@ static LRESULT CALLBACK front_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (m == WM_TIMER) { on_tick(); return 0; }
     if (m == WM_CLOSE) { DestroyWindow(h); return 0; }
     if (m == WM_DESTROY) { PostQuitMessage(0); return 0; }
+    // Signing out ends the bar without a chance to clean up later.
+    if (m == WM_ENDSESSION) { if (w) bar_notes_stop(); return 0; }
     if (m == WM_COPYDATA && l) {
         const COPYDATASTRUCT *c = (const COPYDATASTRUCT *)l;
         LRESULT r = 0;
@@ -408,7 +410,7 @@ static void show_taskbar(void) {
     if (real && !IsWindowVisible(real)) SetWindowPos(real, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
 }
 
-// Nothing else would bring the taskbar back if the bar were killed, so a second copy of this program
+// Nothing else would bring the taskbar and Windows' pop-ups back if the bar were killed, so a second copy of this program
 // waits for the first to end. Returns 1 in that copy, when it's done.
 uint32_t bar_guard(void) {
     const wchar_t *arg = wcsstr(GetCommandLineW(), GUARD_ARG);
@@ -416,10 +418,11 @@ uint32_t bar_guard(void) {
     HANDLE bar = OpenProcess(SYNCHRONIZE, FALSE, wcstoul(arg + wcslen(GUARD_ARG), NULL, 10));
     if (bar) WaitForSingleObject(bar, INFINITE);
     show_taskbar();
+    put_quiet_back();
     return 1;
 }
 
-static void start_guard(void) {
+void start_guard(void) {
     static bool started;
     wchar_t exe[TEXT_CAP], cmd[TEXT_CAP + 32];
     if (started) return;

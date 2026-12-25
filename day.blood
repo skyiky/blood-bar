@@ -17,7 +17,7 @@ const NOTE_LEFT: f32 = 38.0
 @derive(Copy, Eq) struct Date { year: i64 = 2026, month: i64 = 1, day: i64 = 1 }
 
 /// `at` grows with time. `app` is the ID that Windows groups taskbar buttons by.
-struct Note { id: i64, at: i64 = 0, date: Date = Date {}, time: str = "", app: str = "", name: str = "", title: str = "", body: str = "" }
+struct Note { id: i64, at: i64 = 0, date: Date = Date {}, time: str = "", app: str = "", name: str = "", title: str = "", body: str = "", pops_up: bool = true }
 
 /// The picture of an app that sent something. It's gone when the panel closes.
 struct NoteIcon { app: str, icon: ui.ImageId = ui.ImageId.none() }
@@ -33,7 +33,7 @@ struct Day {
     /// The newest one first.
     notes: Vec<Note> = []
     denied: bool = false
-    /// Do not disturb, or none if Windows doesn't tell.
+    /// Windows' do not disturb, or none if it doesn't tell.
     quiet: Option<bool> = .None
     /// The newest notification there was when the panel was last open.
     seen: i64 = 0
@@ -110,13 +110,13 @@ fn take_notes(mut d: Day, text: str) -> bool {
             d.quiet = if on == "1" { .Some(true) } else if on == "0" { .Some(false) } else { .None }
             continue
         }
-        if part.len() < 7 { continue }
-        let said = part[6].split("\u{0B}")
+        if part.len() < 8 { continue }
+        let said = part[7].split("\u{0B}")
         let body = ""
         for i in 1..said.len() { if !said[i].trim().is_empty() { if !body.is_empty() { body.push("\n") }; body.push(said[i].trim()) } }
         d.notes.push(Note {
             id: std.num.parse_i64(part[0]) ?? 0, at: std.num.parse_i64(part[1]) ?? 0, date: read_date(part[2]), time: part[3].clone()
-            app: part[4].clone(), name: if part[5].is_empty() { "Unknown app" } else { part[5].clone() }, title: said[0].trim().clone(), body: move body
+            pops_up: part[4] != "0", app: part[5].clone(), name: if part[6].is_empty() { "Unknown app" } else { part[6].clone() }, title: said[0].trim().clone(), body: move body
         })
     }
     d.notes.sort_by { a, b => order_of_ints(b.at, a.at) }
@@ -195,9 +195,17 @@ fn open_day(mut s: State) needs { Native } {
     s.day.start = Native.week_start().to_i64()
     s.day.month = Date { day: 1, ..s.day.today }
     s.day.top = 0
-    // The list is read in the background, so it's looked at again soon.
-    let _ = notes_text()
-    s.since_notes = NOTES_MS - IDLE_MS
+}
+
+/// An app's creature, or its own icon in grey.
+fn app_picture(s: State, app: str, size: u64) -> Option<Vec<u8>> needs { Native } {
+    let exe = ""
+    for a in s.prompt.apps { if a.id == app { exe = a.exe.clone() } }
+    if s.prefs.creatures && creature_of(app, exe) is .Some(c) { return .Some(draw_creature(c, Face { mood: .Awake, grey: !s.prefs.color }, size)) }
+    let px = std.Vec.filled<u8>(size * size * 4, 0)
+    if Native.apps_icon(std.bytes.of_str(app), size.to_u32(), mut px) == 0 { return .None }
+    grey(mut px)
+    .Some(move px)
 }
 
 /// Uploads the pictures of the apps in the list. Returns whether any changed.
@@ -209,12 +217,7 @@ fn refresh_notes(mut s: State, mut w: ui.Window) -> bool needs { Native, ui.Wind
         let at: Option<u64> = .None
         for k in 0..s.day.icons.len() { if s.day.icons[k].app == app { at = .Some(k) } }
         if at is .Some(k) && !s.day.icons[k].icon.is_none() { continue }
-        let exe = ""
-        for a in s.prompt.apps { if a.id == app { exe = a.exe.clone() } }
-        let px = std.Vec.filled<u8>(size * size * 4, 0)
-        if s.prefs.creatures && creature_of(app, exe) is .Some(c) { px = draw_creature(c, Face { mood: .Awake, grey: !s.prefs.color }, size) }
-        else if Native.apps_icon(std.bytes.of_str(app), size.to_u32(), mut px) != 0 { grey(mut px) }
-        else { continue }
+        let .Some(px) = app_picture(s, app, size) else { continue }
         s.day.icons.push(NoteIcon { app: move app, icon: w.replace_image(ui.ImageId.none(), px, size, size) })
         changed = true
     }
@@ -361,6 +364,6 @@ fn draw_day_panel(s: State, mut v: ui.View<Msg>) {
     } else if d.denied { draw_link("said", said, .Open(.NoteAccess), mut v) }
     else { v.row("said", ui.Box { h: .Fixed(ROW_H), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v => v.text("t", said, v.style(ui.Style { color: .Some(ui.Color.from_rgb(0x6a6a70, 1.0)), font: mono() })) } }
     draw_rule("bottom", 9.0, mut v)
-    if d.quiet is .Some(on) { draw_check("Do not disturb", on, false, "quiet", mut v); v.on_click(.SetQuiet(!on)) }
+    if is_quiet(s) is .Some(on) { draw_check("Do not disturb", on, false, "quiet", mut v); v.on_click(.SetQuiet(!on)) }
     draw_link("windows", "Windows notifications", .Key(KEY_N), mut v)
 }

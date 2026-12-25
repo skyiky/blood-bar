@@ -1,4 +1,4 @@
-/// What opens over the screen: previews, menus and the two panels, and when they close again.
+/// What opens over the screen: previews, menus and panels, and when they close again.
 namespace bar
 
 fn show(mut s: State, popup: Popup, stays: bool) {
@@ -31,19 +31,21 @@ fn follow(mut s: State) {
 }
 
 /// Opens previews on hover, and closes the popup when the pointer leaves or clicks elsewhere.
-fn watch_pointer(mut s: State) needs { Native } {
+fn watch_pointer(mut s: State) needs { Win, Native } {
     let at = Native.pointer(s.bar_hwnd, s.popup_hwnd)
     // A slider can be dragged past the edge of the panel.
     let closes = if s.sliding { PRESSED_ESC } else { PRESSED_ELSEWHERE | PRESSED_ESC }
     if at & closes != 0 { hide(mut s); s.hover_done = true }
     if at & OVER_BAR == 0 { s.hover = .None }
+    s.toasts.near = at & OVER_POPUP != 0
 
     if s.hover is .Some(i) && !s.hover_done && s.drag is .None && !s.popup_stays {
         s.hover_ticks += 1
         if s.hover_ticks >= HOVER_TICKS || !(s.popup is .None) { show_app(mut s, i) }
     }
     if !(s.popup is .None) && !s.popup_stays {
-        let near = at & OVER_POPUP != 0 || s.hover is .Some(_)
+        // Without space in the box, a notification's card is all there is of it.
+        let near = at & OVER_POPUP != 0 || s.hover is .Some(_) || (s.popup is .Note && (over_box(s) || !has_room(s)))
         s.away_ticks = if near { 0 } else { s.away_ticks + 1 }
         if s.away_ticks >= AWAY_TICKS { hide(mut s) }
     }

@@ -12,7 +12,6 @@ const HOVER_TICKS: u64 = 7
 const AWAY_TICKS: u64 = 6
 const STATUS_MS: i64 = 2000
 const WIFI_MS: i64 = 1000
-const NOTES_MS: i64 = 2000
 const BLINK_EVERY_MS: i64 = 4600
 const BLINK_TICKS: u64 = 3
 /// How long the bar keeps up with the pointer after it stops.
@@ -31,7 +30,7 @@ const KEY_N: u32 = 0x4E
 @derive(Copy, Eq) enum Panel { None, Prompt, Quick, Day }
 
 /// What the popup shows. `u64` is a position in `State.apps`, and `i64` is where the popup points.
-@derive(Copy, Eq) enum Popup { None, Tip(u64), Preview(u64), Menu(u64), BarMenu(i64), WidgetMenu(Widget, i64), Prefs(i64), TrayList(i64) }
+@derive(Copy, Eq) enum Popup { None, Tip(u64), Preview(u64), Menu(u64), BarMenu(i64), WidgetMenu(Widget, i64), Prefs(i64), TrayList(i64), Note }
 
 /// The things on the bar's right side that have their own menu.
 @derive(Copy, Eq) enum Widget { Network, Volume, Battery, Clock }
@@ -123,6 +122,12 @@ struct State {
     blood: Blood = Blood {}
     glass: Glass = Glass {}
     shade: Shade = Shade {}
+    /// A window is maximized, so the bar's ends close.
+    maxed: bool = false
+    /// How far they have closed, from 0 to 1.
+    shut: f32 = 0.0
+    /// When the ends and the notification last moved.
+    glide_ns: u64 = 0
     blink_ticks: u64 = 0
     since_blink: i64 = 0
     /// Windows' animation setting. Without it, creatures still sleep and wake, but don't move.
@@ -147,11 +152,12 @@ struct State {
     quick: Quick = Quick {}
     since_wifi: i64 = 0
     day: Day = Day {}
-    since_notes: i64 = NOTES_MS
+    notes_rev: u32 = 0
+    toasts: Toasts = Toasts {}
 }
 
 fn busy(s: State) -> bool {
-    !(s.popup is .None) || !(s.panel is .None) || s.hover is .Some(_) || s.volume_ticks > 0 || s.look_ticks > 0 || s.blink_ticks > 0 || s.ask.stage is .Starting
+    !(s.popup is .None) || !(s.panel is .None) || s.hover is .Some(_) || s.volume_ticks > 0 || s.look_ticks > 0 || s.blink_ticks > 0 || s.ask.stage is .Starting || s.toasts.note.id != 0
 }
 
 fn tick(mut s: State) needs { Win, Native } {
@@ -166,12 +172,39 @@ fn tick(mut s: State) needs { Win, Native } {
         scan(mut s)
     }
     if s.since_status >= STATUS_MS { s.since_status = 0; Native.status(mut s.status); s.lively = animations_on() }
-    s.since_notes += step
-    if s.since_notes >= NOTES_MS { s.since_notes = 0; let _ = take_notes(mut s.day, notes_text()) }
+    let rev = Native.notes_rev()
+    if rev != s.notes_rev { s.notes_rev = rev; if take_notes(mut s.day, notes_text()) { collect_toasts(mut s) } }
     if s.panel is .Day { s.day.seen = newest(s.day) }
     move_eyes(mut s, step)
     if !(s.panel is .None) { watch_panel(mut s, step) }
     else if !(s.popup is .None) || s.hover is .Some(_) { watch_pointer(mut s) }
+    let over = over_box(s) || (s.popup is .Note && s.toasts.near)
+    watch_toast(mut s, step, over)
+}
+
+/// Moves `x` towards `to`. True if it wasn't there yet.
+fn toward(mut x: f32, to: f32, by: f32) -> bool {
+    if x == to { return false }
+    x = if x < to { std.f32.min(to, x + by) } else { std.f32.max(to, x - by) }
+    true
+}
+
+/// Moves the bar's ends and the notification in the box on to the time `now`. True if the bar needs drawing
+/// again.
+fn glide(mut s: State, now: u64) -> bool {
+    let ends_to = if s.maxed { 1.0f32 } else { 0.0f32 }
+    let note_to = if s.toasts.note.id == 0 || s.toasts.leaving { 0.0f32 } else { 1.0f32 }
+    // Nothing to see yet.
+    if s.glass.image.is_none() { s.shut = ends_to }
+    let passed = now.saturating_sub(s.glide_ns)
+    if passed < FRAME_NS { return false }
+    s.glide_ns = now
+    // The first step after a rest is as short as the others.
+    let dt = if s.lively { std.f32.min(0.034, passed.to_f64().to_f32() / 1000000000.0) } else { 1.0 }
+    let ends_moved = toward(mut s.shut, ends_to, dt / SHUT_S)
+    let note_moved = toward(mut s.toasts.slide, note_to, dt / SLIDE_S)
+    if s.toasts.leaving && s.toasts.slide == 0.0 { s.toasts.note = Note { id: 0 }; s.toasts.leaving = false }
+    ends_moved || note_moved
 }
 
 fn update(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Win, Native, std.sys.Fs, std.sys.Env } {
@@ -218,7 +251,7 @@ fn update(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Win, Native, s
             if t == .Login { s.login = Native.login(if s.login { 2 } else { 1 }) != 0 }
             else { set_prefs(mut s, with_toggle(s.prefs, t, !is_on(s.prefs, t))) }
         }
-        .ResetPrefs => set_prefs(mut s, Prefs {})
+        .ResetPrefs => set_prefs(mut s, Prefs { quiet: s.prefs.quiet })
         .OpenTray(x) => open_tray(mut s, x)
         .Dismiss => { go_back(s); hide(mut s) }
         .Splash => {
@@ -266,7 +299,7 @@ fn update(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Win, Native, s
         .DropNote(id) => drop_note(mut s.day, id)
         .DropApp(app, name) => drop_app(mut s.day, app, name)
         .ClearNotes => { s.day.notes = []; s.day.top = 0; Native.notes_drop(0) }
-        .SetQuiet(on) => { s.day.quiet = .Some(on); Native.notes_quiet(if on { 1 } else { 0 }) }
+        .SetQuiet(on) => if takes_over(s) { s.prefs.quiet = on } else { s.day.quiet = .Some(on); Native.notes_quiet(if on { 1 } else { 0 }) }
         .Pick(h) => { hide(mut s); pick(h, false); scan(mut s) }
         .Close(h) => close(h)
         .Drag(i, slots) => { s.drag = .Some((i, slots)); hide(mut s); s.hover_done = true }
@@ -364,6 +397,10 @@ fn join_windows(mut s: State, mut r: ui.app.Runner<Pane, Msg>) needs { Win, Nati
         release_edge(s.bar_hwnd)
         dock(mut s)
     }
+    // Turning do not disturb on or off in Windows counts for the bar too.
+    let choice = Native.notes_choice()
+    if choice != 0 { s.prefs.quiet = choice == 1 }
+    Native.notes_hold(if !takes_over(s) { 0 } else if s.prefs.quiet { 2 } else { 1 })
     settle(mut s)
     // Over a fullscreen app the bar is hidden, so the key keeps its usual use there.
     Native.win_key_mine(if s.prefs.win_key && !s.hidden { 1 } else { 0 })
@@ -397,9 +434,9 @@ fn renew(mut s: State, mut r: ui.app.Runner<Pane, Msg>) needs { Win, Native, std
         r.invalidate(.Bar)
     }
     let flowed = flow(mut s, r.now_ns())
-    if flowed { r.invalidate(.Bar) }
+    if glide(mut s, r.now_ns()) || flowed { r.invalidate(.Bar) }
     let changed = false
-    let _ = r.with_window(.Bar) { mut w => changed = refresh_pictures(mut s, mut w); if refresh_glass(mut s, mut w, flowed) { changed = true } }
+    let _ = r.with_window(.Bar) { mut w => changed = refresh_pictures(mut s, mut w); if refresh_toast(mut s, mut w) { changed = true }; if refresh_glass(mut s, mut w, flowed) { changed = true } }
     if changed { r.invalidate(.Bar) }
     let shaded = false
     let _ = r.with_window(.Shade) { mut w => shaded = refresh_shade(mut s, mut w) }

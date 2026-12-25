@@ -86,6 +86,7 @@ fn popup_frame(s: State) -> (f32, f32, f32) {
         .BarMenu(x) | .WidgetMenu(_, x) => (s.left + x.to_f32(), MENU_W, menu_height(menu_items(s)))
         .Prefs(x) => (s.left + x.to_f32(), PREFS_W, prefs_height())
         .TrayList(x) => (s.left + x.to_f32(), TRAY_W, POPUP_PAD * 2.0 + ROW_H * s.tray.len().to_f32())
+        .Note => { let (x, w) = prompt_spot(s); (s.left + x + w / 2.0, PROMPT_W.to_f32(), card_height(s.toasts.note)) }
     }
     let max_w = std.num.min(w, s.width - 8.0)
     let x = std.num.clamp(center - max_w / 2.0, s.left + 4.0, s.left + s.width - max_w - 4.0)
@@ -423,6 +424,7 @@ fn draw_popup(s: State, mut v: ui.View<Msg>) {
         }
         .TrayList(_) => v.col("tray", ui.Box { h: .Fill, style: frame }) { mut v => draw_tray(s.tray, mut v) }
         .Preview(i) => v.row("preview", ui.Box { h: .Fill, gap: POPUP_PAD, style: frame }) { mut v => draw_preview(s, i, w, mut v) }
+        .Note => v.col("card", ui.Box { h: .Fill, style: frame }) { mut v => draw_card(s.toasts.note, mut v) }
         .Prefs(_) => v.col("prefs", ui.Box { h: .Fill, style: frame }) { mut v => draw_prefs(s, mut v) }
         .Menu(_) | .BarMenu(_) | .WidgetMenu(_, _) => v.col("menu", ui.Box { h: .Fill, style: frame }) { mut v => draw_menu(menu_items(s), mut v) }
     }

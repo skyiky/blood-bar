@@ -33,11 +33,21 @@ fn play_step(mut s: State, mut r: ui.app.Runner<Pane, Msg>, line: str) -> bool n
         "size" => { s.prefs = resized(s.prefs, .Bar, whole(rest)); r.invalidate_all() }
         "open" => if rest == "day" { open_panel(mut s, .Day) } else { open_panel(mut s, .Prompt); s.prompt.talking = wants_look(s.ask) }
         // Lines like those of `bar_notes_list`, with `|` for tabs and `/` between the texts. The IDs are
-        // too large to be real ones.
+        // too large to be real ones. Those that weren't there the last time pop up.
         "notes" => {
-            let text = "allowed\t0"
+            let text = "allowed\t1"
             for one in rest.split(" ;; ") { text.push("\n"); text.push(std.text.replace(std.text.replace(one, "|", "\t"), "/", "\u{0B}")) }
-            let _ = take_notes(mut s.day, text)
+            if take_notes(mut s.day, text) { collect_toasts(mut s) }
+        }
+        // As if the pointer rested on the notification.
+        "card" => show(mut s, .Note, false)
+        "maximize" => s.maxed = rest == "on"
+        // Stops the bar's ends and the notification at this percentage of their way, or lets them go on.
+        "glide" => if rest == "on" { s.glide_ns = 0 } else {
+            s.shut = whole(rest).to_f32() / 100.0
+            s.toasts.slide = s.shut
+            s.glide_ns = 0xFFFFFFFFFFFFFFFF
+            r.invalidate_all()
         }
         "close" => hide(mut s)
         // A question that only exists here, for events made up in the script.
@@ -65,7 +75,7 @@ fn play_step(mut s: State, mut r: ui.app.Runner<Pane, Msg>, line: str) -> bool n
             std.sys.Stdio.eprintln("$rest: ${stage_label(s.ask)} | typed '${s.prompt.query}' | chosen ${if s.prompt.at is .Some(k) { "$k" } else { "none" }} | $about | ${s.ask.reply}${s.ask.error}")
         }
         "shot" => {
-            let pane: Pane = if s.panel is .None { .Bar } else { .Panel }
+            let pane: Pane = if !(s.panel is .None) { .Panel } else if !(s.popup is .None) { .Popup } else { .Bar }
             let ok = false
             let _ = r.with_window(pane) { mut w => ok = w.screenshot("${s.dir}\\$rest.png") }
             if !ok { std.sys.Stdio.eprintln("no picture for $rest") }
@@ -95,7 +105,7 @@ fn run_script() -> u8 needs { Win, Native, std.sys.Fs, std.sys.Env, std.sys.Stdi
     let ticks: u64 = 0
     while r.next(mut s, { s, mut sh => lay_windows(s, mut sh) }, { pane, s, mut v => draw_pane(pane, s, mut v) }, { mut s, move msg, mut cmds =>
         // Without looking at Windows, whose apps and pointer have nothing to do with this.
-        if msg is .Tick { s.pulse += 1 } else { update(mut s, msg, mut cmds) }
+        if msg is .Tick { s.pulse += 1; watch_toast(mut s, if busy(s) { BUSY_MS } else { IDLE_MS }, false) } else { update(mut s, msg, mut cmds) }
     }) {
         // Anything but 0 says that it's open.
         s.panel_hwnd = if s.panel is .None { 0 } else { 1 }

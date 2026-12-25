@@ -317,14 +317,16 @@ fn draw_rule(key: str, h: f32, mut v: ui.View<Msg>) {
     v.col(key, ui.Box { h: .Fixed(h), justify: .Center }) { mut v => v.rect("rule", ui.Box { h: .Fixed(1.0), style: rule }) }
 }
 
-/// The box while it's closed. It also says how a question is getting on.
+/// The box while it's closed. It also says how a question is getting on, and shows new notifications,
+/// which push the rest down and out of the box.
 fn draw_prompt_box(s: State, w: f32, mut v: ui.View<Msg>) {
     let a = s.ask
     let news = wants_look(a)
-    let loud = a.stage is .Waiting || (news && !is_live(a))
+    let noted = s.toasts.slide > 0.0 && w >= PROMPT_MIN
+    let loud = !noted && (a.stage is .Waiting || (news && !is_live(a)))
     let cell = v.style(ui.Style {
-        bg: .Some(ui.Color.from_rgb(if loud { 0x2a0b13 } else { 0x141417 }, 1.0)), hover_bg: .Some(ui.Color.from_rgb(if loud { 0x3a0f1a } else { 0x1c1c20 }, 1.0))
-        border: .Some(ui.Color.from_rgb(if loud { 0x74182b } else { 0x2e2e33 }, 1.0)), border_w: 1.0
+        bg: .Some(ui.Color.from_rgb(if loud { 0x2a0b13 } else if noted { 0x1b1b1f } else { 0x141417 }, 1.0)), hover_bg: .Some(ui.Color.from_rgb(if loud { 0x3a0f1a } else if noted { 0x222227 } else { 0x1c1c20 }, 1.0))
+        border: .Some(ui.Color.from_rgb(if loud { 0x74182b } else if noted { 0x4a4a52 } else { 0x2e2e33 }, 1.0)), border_w: 1.0
         corners: .Rounded, radius: PROMPT_RADIUS, clip_children: true
     })
     // The mark blinks like a cursor while OpenCode works.
@@ -332,23 +334,26 @@ fn draw_prompt_box(s: State, w: f32, mut v: ui.View<Msg>) {
     let text = v.style(ui.Style { color: .Some(if news { white() } else { quiet() }), font: bar_font(s.prefs) })
     let faint = v.style(ui.Style { color: .Some(quiet()), font: bar_font(s.prefs) })
     let pad = scaled(s.prefs, 12)
-    v.row("prompt", ui.Box { w: .Fixed(w), h: .Fixed(prompt_h(s)), align: .Center, gap: pad, pad: ui.Insets.xy(pad, 0.0), style: cell }) { mut v =>
-        v.text("mark", ">", mark)
-        if w >= PROMPT_MIN {
-            let cols = ((w - pad * 3.0) / (text_pt(s.prefs) * LETTER)).to_u64() - 1
-            if news {
-                let label = stage_label(a)
-                let about = if need_at(a) is .Some(i) { need_label(a.needs[i]) } else { a.question.clone() }
-                v.text("stage", label, text)
-                v.text("question", clip(about, std.num.max(cols, label.len() + 8) - label.len() - 2), faint)
-            } else {
-                v.text("hint", clip(HINT, cols), text)
+    let h = prompt_h(s) - 2.0
+    v.col("prompt", ui.Box { w: .Fixed(w), h: .Fixed(prompt_h(s)), style: cell }) { mut v =>
+        if noted { draw_toast(s, w - 2.0, h * ease(s.toasts.slide), mut v) }
+        v.row("ask", ui.Box { h: .Fixed(h), align: .Center, gap: pad, pad: ui.Insets.xy(pad - 1.0, 0.0) }) { mut v =>
+            v.text("mark", ">", mark)
+            if w >= PROMPT_MIN {
+                let cols = ((w - pad * 3.0) / (text_pt(s.prefs) * LETTER)).to_u64() - 1
+                if news {
+                    let label = stage_label(a)
+                    let about = if need_at(a) is .Some(i) { need_label(a.needs[i]) } else { a.question.clone() }
+                    v.text("stage", label, text)
+                    v.text("question", clip(about, std.num.max(cols, label.len() + 8) - label.len() - 2), faint)
+                } else {
+                    v.text("hint", clip(HINT, cols), text)
+                }
             }
         }
     }
-    v.on_click(.ClickPrompt)
+    v.on_click(if noted && s.toasts.slide > 0.5 { .OpenNote(s.toasts.note.id) } else { .ClickPrompt })
 }
-
 fn draw_hit_icon(p: Prompt, a: Ask, h: Hit, mut v: ui.View<Msg>) {
     let glyph = v.style(ui.Style { color: .Some(quiet()), font: ui.Font.sized(14.0, GLYPHS) })
     let mark = v.style(ui.Style { color: .Some(ink()), font: ui.Font.sized(13.0, ui.FACE_MONO) })

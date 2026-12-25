@@ -19,12 +19,14 @@ fn identify(mut known: Vec<Known>, hwnd: u64) -> u64 needs { Native } {
 /// Reads the open windows, the active one, the work area and the clock.
 fn scan(mut s: State) needs { Win, Native } {
     let found: Vec<Found> = []
+    s.maxed = false
     let hwnd = Win.top_window(0)
     for _ in 0..4096u64 {
         if hwnd == 0 { break }
         if is_app_window(hwnd) {
             let title = title_of(hwnd)
             if !title.is_empty() {
+                if is_maximized(hwnd) { s.maxed = true }
                 let k = identify(mut s.known, hwnd)
                 found.push(Found { hwnd, title: move title, id: s.known[k].id.clone(), exe: s.known[k].exe.clone() })
             }

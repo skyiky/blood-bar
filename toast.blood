@@ -1,0 +1,184 @@
+/// New notifications, shown for a moment in the box in the middle of the bar instead of in Windows'
+/// pop-ups.
+namespace bar
+
+/// How long one stays, in milliseconds, and how long when others are waiting.
+const TOAST_MS: i64 = 6000
+const TOAST_SHORT_MS: i64 = 3500
+/// How long one stays at least after the pointer leaves it.
+const TOAST_LINGER_MS: i64 = 1500
+/// One that couldn't be shown for this long isn't news anymore.
+const TOAST_WAIT_MS: i64 = 15000
+/// How long the pointer rests on one before all of its text shows.
+const TOAST_REST_MS: i64 = 300
+/// The most shown after one another. The dot next to the clock stands for the rest.
+const TOAST_MOST: u64 = 3
+/// The most lines of text below the title.
+const TOAST_LINES: u64 = 8
+/// Seconds one takes to slide in or out.
+const SLIDE_S: f32 = 0.24
+
+struct Toasts {
+    /// The newest one looked at. Those from before the bar started don't pop up.
+    known: Option<i64> = .None
+    /// The oldest first.
+    queue: Vec<Note> = []
+    waited: i64 = 0
+    /// The one in the box, or without an ID if there's none.
+    note: Note = Note { id: 0 }
+    left: i64 = 0
+    leaving: bool = false
+    /// How far it has slid into the box, from 0 to 1.
+    slide: f32 = 0.0
+    /// How long the pointer has been on it.
+    rested: i64 = 0
+    /// The pointer is on the card with all of its text.
+    near: bool = false
+    icon: ui.ImageId = ui.ImageId.none()
+    /// The notification the picture was made for.
+    drawn: i64 = 0
+}
+
+fn has_note(notes: Vec<Note>, id: i64) -> bool {
+    for n in notes { if n.id == id { return true } }
+    false
+}
+
+/// The bar shows new notifications itself, which it can't without access to them.
+fn takes_over(s: State) -> bool { s.prefs.popups && !s.day.denied }
+
+/// Do not disturb, or none if Windows doesn't tell. While the bar shows notifications itself, Windows' own
+/// setting is always on, and this one is the bar's.
+fn is_quiet(s: State) -> Option<bool> { if takes_over(s) && s.day.quiet is .Some(_) { .Some(s.prefs.quiet) } else { s.day.quiet } }
+
+/// Lines up what's new in the list.
+fn collect_toasts(mut s: State) {
+    let last = s.toasts.known
+    s.toasts.known = .Some(std.num.max(last ?? 0, newest(s.day)))
+    let .Some(known) = last else { return }
+    // Until Windows' own pop-ups are off, this would be the second one.
+    if !s.prefs.popups || s.prefs.quiet || s.day.quiet != .Some(true) || s.panel is .Day { return }
+    let fresh: Vec<Note> = []
+    for n in s.day.notes { if n.at > known && n.pops_up && fresh.len() < TOAST_MOST { fresh.push(n.clone()) } }
+    if fresh.is_empty() { return }
+    for i in 0..fresh.len() { s.toasts.queue.push(fresh[fresh.len() - 1 - i].clone()) }
+    let extra = s.toasts.queue.len().saturating_sub(TOAST_MOST)
+    if extra > 0 { s.toasts.queue = s.toasts.queue[extra..].to_vec() }
+    s.toasts.waited = 0
+}
+
+fn has_room(s: State) -> bool { prompt_spot(s).1 >= PROMPT_MIN }
+
+/// Shows the next one when its time comes, and lets it go again. `over` means the pointer is on it, or
+/// where it would appear.
+fn watch_toast(mut s: State, step: i64, over: bool) {
+    if s.toasts.note.id == 0 {
+        if s.toasts.queue.is_empty() { return }
+        s.toasts.waited += step
+        if s.toasts.waited > TOAST_WAIT_MS || s.prefs.quiet || !s.prefs.popups { s.toasts.queue = []; return }
+        // Never under the pointer, where it could take a click meant for the box.
+        if over || s.hidden || !(s.panel is .None) || !(s.popup is .None) { return }
+        let next = s.toasts.queue[0].clone()
+        s.toasts.queue = s.toasts.queue[1..].to_vec()
+        if !has_note(s.day.notes, next.id) { return }
+        s.toasts.note = move next
+        s.toasts.left = if s.toasts.queue.is_empty() { TOAST_MS } else { TOAST_SHORT_MS }
+        s.toasts.rested = 0
+        s.toasts.leaving = false
+        if !has_room(s) { show(mut s, .Note, false) }
+        return
+    }
+    if s.toasts.leaving { return }
+    if over {
+        s.toasts.left = std.num.max(s.toasts.left, TOAST_LINGER_MS)
+        s.toasts.rested += step
+        if s.toasts.rested >= TOAST_REST_MS && s.popup is .None && s.panel is .None { show(mut s, .Note, false) }
+    } else { s.toasts.rested = 0; s.toasts.left -= step }
+    if s.toasts.left <= 0 || s.hidden || s.panel is .Prompt || !has_note(s.day.notes, s.toasts.note.id) {
+        s.toasts.leaving = true
+        if s.popup is .Note { hide(mut s) }
+    }
+}
+
+fn over_box(s: State) -> bool needs { Win } {
+    let .Some(at) = over_bar(s) else { return false }
+    let (x, w) = prompt_spot(s)
+    at.0 >= x && at.0 < x + w
+}
+
+/// Uploads the picture of the app it came from. Returns whether it changed.
+fn refresh_toast(mut s: State, mut w: ui.Window) -> bool needs { Native, ui.WindowHost } {
+    if s.toasts.drawn == s.toasts.note.id || s.toasts.note.id == 0 { return false }
+    s.toasts.drawn = s.toasts.note.id
+    let size = (toast_icon(s.prefs) * s.scale).to_u64()
+    if app_picture(s, s.toasts.note.app, size) is .Some(px) { s.toasts.icon = w.replace_image(s.toasts.icon, px, size, size) }
+    else { s.unused.push(s.toasts.icon); s.toasts.icon = ui.ImageId.none() }
+    true
+}
+
+// ---------------------------------------------------------------- drawing
+
+fn toast_icon(p: Prefs) -> f32 { scaled(p, 18) }
+
+/// In one line. The app is named only if there's no picture to tell it.
+fn toast_caption(n: Note, named: bool) -> Caption {
+    let main = one_line(n.title)
+    if main.is_empty() { return Caption { main: n.name.clone(), more: one_line(n.body) } }
+    Caption { main: if named { "${n.name}: $main" } else { move main }, more: one_line(n.body) }
+}
+
+/// The notification in the box, which is `w` wide.
+fn draw_toast(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
+    let n = s.toasts.note
+    let icon = toast_icon(s.prefs)
+    let pad = scaled(s.prefs, 10)
+    let drop = scaled(s.prefs, 24)
+    let font = bar_font(s.prefs)
+    let letter = text_pt(s.prefs) * LETTER
+    let named = s.toasts.icon.is_none()
+    let c = toast_caption(n, named)
+    let room = w - pad * 2.0 - drop - if named { 0.0 } else { icon + pad }
+    let (main, more) = fit_caption(c, (std.num.max(0.0, room) / letter).to_u64())
+    v.row("note", ui.Box { h: .Fixed(h), align: .Center, pad: ui.Insets { left: pad, top: 0.0, right: 2.0, bottom: 0.0 } }) { mut v =>
+        if !named { v.image("icon", ui.Size { w: icon, h: icon }, s.toasts.icon); v.spacer("after", .Fixed(pad), .Fixed(1.0)) }
+        draw_fading("main", c.main, main, 0xffffff, font, mut v)
+        if more > 0 {
+            v.spacer("between", .Fixed(letter * CAPTION_GAP.to_f32()), .Fixed(1.0))
+            draw_fading("more", c.more, more, 0x9c9ca2, font, mut v)
+        }
+        v.space()
+        draw_glyph_button("drop", "\u{E8BB}", std.f32.max(8.0, scaled(s.prefs, 9)), 0x6a6a70, drop, drop, .DropNote(n.id), mut v)
+    }
+}
+
+/// The lines of the card with all of the text, the title's first.
+fn card_lines(n: Note) -> (Vec<Line>, Vec<Line>) {
+    let cols = ((PROMPT_W.to_f32() - POPUP_PAD * 2.0 - 22.0) / (12.0 * LETTER)).to_u64()
+    let (title, body): (Vec<Line>, Vec<Line>) = ([], [])
+    if !n.title.is_empty() { wrap(one_line(n.title), cols, .Plain, mut title) }
+    for part in n.body.split("\n") { if !part.trim().is_empty() { wrap(plain_text(part), cols, .Plain, mut body) } }
+    if body.len() > TOAST_LINES {
+        body = body[0..TOAST_LINES].to_vec()
+        body[TOAST_LINES - 1].text = clip("${body[TOAST_LINES - 1].text} ...", cols)
+    }
+    (move title, move body)
+}
+
+fn card_height(n: Note) -> f32 {
+    let (title, body) = card_lines(n)
+    POPUP_PAD * 2.0 + NOTE_ROW_H * (1 + title.len() + body.len()).to_f32()
+}
+
+fn draw_card(n: Note, mut v: ui.View<Msg>) {
+    let (title, body) = card_lines(n)
+    let faint = v.style(ui.Style { color: .Some(quiet()), font: mono() })
+    let bright = v.style(ui.Style { color: .Some(white()), font: mono() })
+    let text = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0x9c9ca2, 1.0)), font: mono() })
+    let row = ui.Box { h: .Fixed(NOTE_ROW_H), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }
+    v.col("note", ui.Box { h: .Fill }) { mut v =>
+        v.row("app", row) { mut v => v.text("name", clip(n.name, 50), faint); v.space(); v.text("time", n.time, faint) }
+        for i in 0..title.len() { v.row_at("title", i, row) { mut v => v.text("t", title[i].text, bright) } }
+        for i in 0..body.len() { v.row_at("body", i, row) { mut v => v.text("t", body[i].text, text) } }
+    }
+    v.on_click(.OpenNote(n.id))
+}
