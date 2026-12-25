@@ -1,0 +1,80 @@
+/// Keeps the bar running. A second copy of this program waits for the bar to end. After a crash it writes
+/// down what happened and starts the bar again. Otherwise it brings back what the bar had hidden.
+namespace bar
+
+/// How often the bar is started again in a row, and how long it has to run for that to start over.
+const AGAIN_MOST: u32 = 3
+const STEADY_S: u32 = 600
+
+/// What Blood's programs end with after an error.
+const CODE_TRAP: u32 = 101
+const CODE_KILLED: u32 = 0xFFFFFFFF
+const CODE_CTRL_C: u32 = 0xC000013A
+
+/// How the bar ended. `again` is how often in a row it had been started again, and `leaving` says that the
+/// user is signing out.
+@repr(C) @derive(Copy)
+struct Ended { code: u32 = 0, seconds: u32 = 0, again: u32 = 0, hung: u32 = 0, leaving: u32 = 0 }
+
+@derive(Copy, Eq) enum Next { Rest, Again(u32), GiveUp }
+
+/// Windows' own codes for a crash start with C. Ending a program from outside, such as in Task Manager, is
+/// what the user wants.
+fn crashed(code: u32) -> bool { code == CODE_TRAP || (code >= 0xC0000000 && code != CODE_KILLED && code != CODE_CTRL_C) }
+
+fn next_after(e: Ended) -> Next {
+    if e.leaving != 0 || (e.hung == 0 && !crashed(e.code)) { return .Rest }
+    let before: u32 = if e.seconds >= STEADY_S { 0 } else { e.again }
+    if before >= AGAIN_MOST { .GiveUp } else { .Again(before + 1) }
+}
+
+fn hex(n: u32) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    let left = n
+    loop {
+        let at = (left % 16).to_u64()
+        out = "${digits[at..at + 1]}$out"
+        left /= 16
+        if left == 0 { return "0x$out" }
+    }
+}
+
+fn span_text(seconds: u32) -> str {
+    let (m, h) = (seconds / 60, seconds / 3600)
+    if m == 0 { "$seconds s" } else if h == 0 { "$m min" } else if h < 48 { "$h h ${m % 60} min" } else { "${h / 24} days ${h % 24} h" }
+}
+
+/// What the log says about it.
+fn story_of(e: Ended, next: Next) -> str {
+    let how = if e.hung != 0 { "stopped responding, and was ended" } else if crashed(e.code) { "crashed with code ${hex(e.code)}" } else if e.code == 0 { "quit" } else { "was ended from outside with code ${hex(e.code)}" }
+    let then = match next { .Rest => "", .Again(n) => ", starting again ($n of $AGAIN_MOST)", .GiveUp => ", giving up" }
+    "$how after ${span_text(e.seconds)}$then"
+}
+
+fn log(text: str) needs { Native } { Native.log(std.bytes.of_str(text)) }
+
+/// Does the guard's work, in the copy of this program that's the guard. False in the bar itself.
+fn guarded() -> bool needs { Native } {
+    let e = Ended {}
+    if Native.guard_wait(mut e) == 0 { return false }
+    let next = next_after(e)
+    log(story_of(e, next))
+    match next {
+        .Rest => Native.bring_back()
+        .Again(n) => Native.start_again(n)
+        .GiveUp => {
+            Native.bring_back()
+            Native.give_up(std.bytes.of_str("Blood Bar keeps crashing, so it stays closed for now.\n\nOpen the log to see what happened?"))
+        }
+    }
+    true
+}
+
+/// Starts the guard and the log. Only for the real bar.
+fn begin_watch() needs { Native } {
+    let again = Native.begin()
+    let buf = std.Vec.filled<u8>(256, 0)
+    let n = Native.versions(mut buf)
+    log("started${if again > 0 { " again" } else { "" }}, ${text_of(buf, n)}")
+}

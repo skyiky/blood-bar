@@ -328,7 +328,6 @@ void bar_notes_quiet(uint32_t on) {
 void bar_notes_hold(uint32_t how) {
     if (InterlockedExchange(&g_hold, (LONG)how) == (LONG)how) return;
     if (how) {
-        start_guard();
         // Before Explorer when signing out, since do not disturb is one of its services.
         SetProcessShutdownParameters(0x3F0, 0);
     }

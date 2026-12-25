@@ -8,6 +8,7 @@
 #include <string.h>
 
 #define JOBS 3
+#define LISTENER 2 // the slot of the one that never ends by itself
 #define HOLD_CAP (4u << 20)
 #define COMMAND_CAP 32767 // the longest Windows allows
 
@@ -105,19 +106,30 @@ static DWORD WINAPI job_thread(void *arg) {
     return 0;
 }
 
+// What's in here ends with the bar, even if that crashes. The service it may start doesn't.
+static HANDLE tie(void) {
+    static HANDLE job;
+    if (job) return job;
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK};
+    job = CreateJobObjectW(NULL, NULL);
+    if (job) SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof limits);
+    return job;
+}
+
 // Starts the program with nothing but its own output pipe, so it can't keep the bar's other handles open.
-static HANDLE spawn(const wchar_t *exe, wchar_t *cmd, HANDLE out) {
+static HANDLE spawn(const wchar_t *exe, wchar_t *cmd, HANDLE out, HANDLE job) {
     SECURITY_ATTRIBUTES share = {.nLength = sizeof share, .bInheritHandle = TRUE};
     HANDLE in = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &share, OPEN_EXISTING, 0, NULL), list[] = {in, out};
     wchar_t home[TEXT_CAP];
     SIZE_T size = 0;
     PROCESS_INFORMATION pi = {0};
     if (!GetEnvironmentVariableW(L"USERPROFILE", home, TEXT_CAP)) wcscpy_s(home, TEXT_CAP, L"C:\\");
-    InitializeProcThreadAttributeList(NULL, 1, 0, &size);
+    InitializeProcThreadAttributeList(NULL, 2, 0, &size);
     STARTUPINFOEXW si = {.StartupInfo = {.cb = sizeof si, .dwFlags = STARTF_USESTDHANDLES, .hStdInput = in, .hStdOutput = out, .hStdError = out}};
     si.lpAttributeList = malloc(size);
-    if (si.lpAttributeList && InitializeProcThreadAttributeList(si.lpAttributeList, 1, 0, &size)) {
+    if (si.lpAttributeList && InitializeProcThreadAttributeList(si.lpAttributeList, 2, 0, &size)) {
         UpdateProcThreadAttribute(si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, list, sizeof list, NULL, NULL);
+        if (job) UpdateProcThreadAttribute(si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, &job, sizeof job, NULL, NULL);
         if (CreateProcessW(exe, cmd, NULL, NULL, TRUE, CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT, NULL, home, &si.StartupInfo, &pi)) CloseHandle(pi.hThread);
         DeleteProcThreadAttributeList(si.lpAttributeList);
     }
@@ -126,7 +138,7 @@ static HANDLE spawn(const wchar_t *exe, wchar_t *cmd, HANDLE out) {
     return pi.hProcess;
 }
 
-static Job *start_job(const uint8_t *args, size_t n) {
+static Job *start_job(const uint8_t *args, size_t n, HANDLE job) {
     wchar_t exe[TEXT_CAP];
     if (!find_opencode(exe) || n > COMMAND_CAP) return NULL;
     wchar_t *text = calloc(n + 1, sizeof *text), *cmd = calloc(COMMAND_CAP + 1, sizeof *cmd);
@@ -144,7 +156,7 @@ static Job *start_job(const uint8_t *args, size_t n) {
     }
     if (len && CreatePipe(&j->out, &write, NULL, 1 << 16)) {
         SetHandleInformation(write, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
-        j->process = spawn(exe, cmd, write);
+        j->process = spawn(exe, cmd, write, job);
         CloseHandle(write);
         j->state = JOB_RUNNING;
         if (j->process) thread = CreateThread(NULL, 0, job_thread, j, 0, NULL);
@@ -172,7 +184,7 @@ static void drop_job(uint32_t slot) {
 void bar_job_start(uint32_t slot, const uint8_t *args, size_t n) {
     if (slot >= JOBS) return;
     drop_job(slot);
-    Job *j = start_job(args, n);
+    Job *j = start_job(args, n, slot == LISTENER ? tie() : NULL);
     AcquireSRWLockExclusive(&g_lock);
     g_jobs[slot] = j;
     g_failed[slot] = !j;

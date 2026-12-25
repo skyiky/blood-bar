@@ -79,6 +79,8 @@ struct Known { hwnd: u64, id: str, exe: str, age: u64 = 0 }
 struct State {
     /// The main one comes first, and there's always one.
     screens: Vec<Screen> = [Screen {}]
+    /// Goes up when screens come, go, move or change their scale.
+    refits: u64 = 0
     /// The screen with the pointer, and the one with the popup or panel.
     over: u64 = 0
     at: u64 = 0
@@ -510,7 +512,8 @@ fn renew(mut s: State, mut r: ui.app.Runner<Pane, Msg>) needs { Win, Native, std
 
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env } {
     provide { Win, Native, ui.WindowHost } {
-        if Native.guard() != 0 || own_window(bar_title(0)) != 0 { return 0 }
+        if guarded() || own_window(bar_title(0)) != 0 { return 0 }
+        begin_watch()
         Native.init()
         let s = State {}
         load(mut s)

@@ -1,8 +1,8 @@
-# Tests, then builds bar.exe.
+# Tests, then builds bar.exe. With bar.pdb next to it, crashes in the log name the functions.
 $ErrorActionPreference = 'Stop'
 & "$PSScriptRoot\dev.ps1" test
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
-& "$PSScriptRoot\dev.ps1" build bar.main -o bar.exe
+& "$PSScriptRoot\dev.ps1" build bar.main -o bar.exe --symbols
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
 # Blood 0.0.22 can't set the Windows subsystem, so mark the exe as a GUI app here (3 = console, 2 = GUI).

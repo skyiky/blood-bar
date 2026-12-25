@@ -21,7 +21,6 @@
 #define TICK_MS 100
 #define MAX_ASKS 16
 #define MAX_OLD 64
-#define GUARD_ARG L" --guard "
 
 // Sent to the window named by BAND_PROP.
 #define BAND_PROGRESS_VALUE (WM_USER + 64)
@@ -410,7 +409,7 @@ static DWORD WINAPI tray_thread(void *arg) {
 
 // ---------------------------------------------------------------- the Windows taskbar
 
-static void show_taskbar(void) {
+void show_taskbar(void) {
     const UINT how = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
     HWND real = find_real();
     if (real && !IsWindowVisible(real)) SetWindowPos(real, HWND_TOPMOST, 0, 0, 0, 0, how);
@@ -418,35 +417,9 @@ static void show_taskbar(void) {
         if (!IsWindowVisible(h)) SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, how);
 }
 
-// Nothing else would bring the taskbar and Windows' pop-ups back if the bar were killed, so a second copy of this program
-// waits for the first to end. Returns 1 in that copy, when it's done.
-uint32_t bar_guard(void) {
-    const wchar_t *arg = wcsstr(GetCommandLineW(), GUARD_ARG);
-    if (!arg) return 0;
-    HANDLE bar = OpenProcess(SYNCHRONIZE, FALSE, wcstoul(arg + wcslen(GUARD_ARG), NULL, 10));
-    if (bar) WaitForSingleObject(bar, INFINITE);
-    show_taskbar();
-    put_quiet_back();
-    return 1;
-}
-
-void start_guard(void) {
-    static bool started;
-    wchar_t exe[TEXT_CAP], cmd[TEXT_CAP + 32];
-    if (started) return;
-    started = true;
-    GetModuleFileNameW(NULL, exe, TEXT_CAP);
-    swprintf_s(cmd, TEXT_CAP + 32, L"\"%s\"" GUARD_ARG L"%lu", exe, GetCurrentProcessId());
-    STARTUPINFOW si = {.cb = sizeof si};
-    PROCESS_INFORMATION pi;
-    if (!CreateProcessW(exe, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) return;
-    CloseHandle(pi.hThread);
-    CloseHandle(pi.hProcess);
-}
-
 void bar_hide_taskbar(uint32_t on) {
     if (InterlockedExchange(&g_hide, (LONG)on) == (LONG)on) return;
-    if (on) start_guard(); else show_taskbar();
+    if (!on) show_taskbar();
 }
 
 // ---------------------------------------------------------------- called from Blood

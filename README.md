@@ -62,13 +62,19 @@ Windows doesn't let the bar press a notification's buttons or tell it what exact
 
 ## The Windows taskbar
 
-The bar hides it but keeps it running, because tray icons, badges and notifications come through it. The same goes for its copies on other screens. It returns when the bar quits. A second, tiny `bar.exe` waits in the background to bring it back if the bar is killed. To keep it visible, turn off **Hide the Windows taskbar** in Preferences.
+The bar hides it but keeps it running, because tray icons, badges and notifications come through it. The same goes for its copies on other screens. It returns when the bar quits or is killed. To keep it visible, turn off **Hide the Windows taskbar** in Preferences.
 
 ## Preferences
 
 Right-click an empty part of the bar and choose **Preferences**. Drag anywhere on a slider, or scroll over it. **Size** scales the whole bar together: its height, icons, text and badges. **Spacing** is the room between icons. The bar changes as you drag, and other windows move to fit when you let go. The proportions are in `prefs.blood`, where 100% is a bar 42 points high, plus 3 for its rim, with 30 point icons and 13 point text. The switches cover creatures, their colors and movement, the window title, the blood that drips from the mouse, the Windows key, the Windows taskbar, new notifications and starting at login. The blood also stays off when animations are turned off in Windows.
 
 Everything except starting at login is saved in `%LOCALAPPDATA%\BloodBar\settings.txt`.
+
+## If the bar crashes
+
+A second, tiny `bar.exe` waits in the background. If the bar crashes, or doesn't respond for 30 seconds, it starts the bar again. After three restarts in a row, each within ten minutes, it gives up, brings the Windows taskbar back and says so. Quitting the bar or ending it in Task Manager doesn't start it again.
+
+What happened is in `%LOCALAPPDATA%\BloodBar\log.txt`: every start and end, changes to the screens, and for a crash the file, line and functions it was in. Keep `bar.pdb` next to `bar.exe`, because the names come from there. After a hang there's also `hang.dmp`, which a debugger can open.
 
 ## How tray icons and badges work
 
@@ -135,6 +141,7 @@ shot request
 | `win.blood` | Win32 calls and window filtering |
 | `native.c` | What Blood can't reach yet: right and middle clicks, COM (icons, app IDs, volume) and live previews |
 | `notes.c` | Reads and dismisses Windows' notifications, and keeps do not disturb on for the bar |
+| `guard.blood`, `guard.c` | Starts the bar again after a crash, and writes the log |
 | `opencode.c` | Runs the `opencode` command in the background, and opens sessions in the terminal |
 | `panels.c` | What the box and quick settings need from Windows: the app list, the Windows key, brightness, power and Wi-Fi |
 | `tray.c` | Tray icons, badges and progress from other apps |

@@ -1316,3 +1316,34 @@ test "a drag ends without effect when its app is gone" {
 test "an app without an icon shows its first letter" {
     assert initial("Žluť") == "Ž" && initial("x") == "x" && initial("") == ""
 }
+
+test "the bar starts again after a crash, but not when it was meant to end" {
+    assert next_after(Ended { code: CODE_TRAP, seconds: 5000 }) == .Again(1)
+    assert next_after(Ended { code: 0xC0000409, seconds: 5000 }) == .Again(1)
+    assert next_after(Ended { code: 1, hung: 1, seconds: 5000 }) == .Again(1)
+    // Quit, ended in Task Manager, by PowerShell and by signing out.
+    for code in [0u32, 1u32, CODE_KILLED, 0x40010004u32] { assert next_after(Ended { code, seconds: 5000 }) == .Rest }
+    assert next_after(Ended { code: 0xC0000142, leaving: 1 }) == .Rest
+}
+
+test "a bar that keeps crashing stays closed, unless it ran well in between" {
+    let again: u32 = 0
+    for n in 1..4u32 {
+        assert next_after(Ended { code: CODE_TRAP, seconds: 3, again }) == .Again(n)
+        again = n
+    }
+    assert next_after(Ended { code: CODE_TRAP, seconds: 3, again }) == .GiveUp
+    assert next_after(Ended { code: CODE_TRAP, seconds: STEADY_S, again }) == .Again(1)
+}
+
+test "the log says how the bar ended" {
+    let e = Ended { code: 0xC0000409, seconds: 11100 }
+    assert story_of(e, next_after(e)) == "crashed with code 0xc0000409 after 3 h 5 min, starting again (1 of 3)"
+    assert story_of(Ended { seconds: 42 }, .Rest) == "quit after 42 s"
+    assert story_of(Ended { code: 1, seconds: 300000 }, .Rest) == "was ended from outside with code 0x1 after 3 days 11 h"
+    assert story_of(Ended { code: 1, hung: 1, seconds: 90, again: 3 }, .GiveUp) == "stopped responding, and was ended after 1 min, giving up"
+}
+
+test "the log lists the screens" {
+    assert screens_text(three_screens().screens) == "2880x1800 at 150%, 1920x1080 at 100%, 2560x1440 at 125%"
+}

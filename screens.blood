@@ -84,6 +84,7 @@ fn fit_screens(mut s: State, found: Vec<Monitor>) -> Vec<u64> {
         s.screens[n].width = (p.work.right - p.work.left).to_f32() / p.scale
     }
     if moved {
+        s.refits += 1
         hide(mut s)
         s.at = 0
         s.over = 0
@@ -119,7 +120,18 @@ fn watch_screens(mut s: State) needs { Win, Native } {
     let count = Native.screens(mut raw)
     // There are none for a moment while they're switched.
     if count == 0 { return }
+    let before = s.refits
     for hwnd in fit_screens(mut s, read_monitors(raw, count)) { if hwnd != 0 { release_edge(hwnd) } }
+    if s.refits != before { log("screens: ${screens_text(s.screens)}") }
+}
+
+fn screens_text(screens: Vec<Screen>) -> str {
+    let out = ""
+    for c in screens {
+        if !out.is_empty() { out.push(", ") }
+        out.push("${c.area.right - c.area.left}x${c.area.bottom - c.area.top} at ${std.f32.round(c.scale * 100.0).to_i32()}%")
+    }
+    out
 }
 
 /// The screen with this pixel.

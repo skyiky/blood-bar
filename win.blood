@@ -24,7 +24,7 @@ extern service Win {
     fn cursor(mut at: Cursor) -> i32 = "GetCursorPos"
 }
 
-/// The helpers in `native.c`, `opencode.c`, `panels.c` and `tray.c`.
+/// The helpers in the C files.
 extern service Native {
     fn init() = "bar_init"
     fn attach(hwnd: u64, host: u64, kind: u32) -> u32 = "bar_attach"
@@ -81,7 +81,15 @@ extern service Native {
     fn tray_start() = "bar_tray_start"
     fn tray_stop() = "bar_tray_stop"
     fn hide_taskbar(on: u32) = "bar_hide_taskbar"
-    fn guard() -> u32 = "bar_guard"
+
+    fn begin() -> u32 = "bar_begin"
+    fn versions(mut out: [u8]) -> u64 = "bar_versions"
+    fn log(text: [u8]) = "bar_log"
+    fn guard_wait(mut e: Ended) -> u32 = "bar_guard_wait"
+    fn bring_back() = "bar_bring_back"
+    fn start_again(again: u32) = "bar_start_again"
+    fn give_up(text: [u8]) = "bar_give_up"
+
     fn tray_list(mut out: [u64]) -> u64 = "bar_tray_list"
     fn tray_tip(key: u64, mut out: [u8]) -> u64 = "bar_tray_tip"
     fn tray_window(key: u64) -> u64 = "bar_tray_window"
