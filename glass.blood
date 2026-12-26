@@ -22,17 +22,25 @@ const SHADE: f32 = 0.43
 /// How far the red spreads to the sides, in squares of blood.
 const GLOW: f32 = 2.5
 
-/// The picture of the bar, and the columns that were red when it was drawn.
+/// How many pictures of red glass there are, for the light on the rim, which is brightest in the middle.
+const STAINS: u64 = 8
+/// Steps from clear to red.
+const STAIN_STEPS: f32 = 64.0
+
+/// The bar without blood behind it. Its ends are apart, because they move.
 struct Glass {
+    /// What's between the ends.
     image: ui.ImageId = ui.ImageId.none()
     px: Vec<u8> = []
     w: u64 = 0
     h: u64 = 0
     cut: Cut = Cut {}
-    /// How far the ends were closed.
+    /// How far the ends were closed when they were drawn, and whether they were red.
     shut: f32 = 0.0
-    from: u64 = 0
-    to: u64 = 0
+    red: bool = false
+    ends: Vec<Tile> = []
+    /// Columns of the reddest glass, which are stretched over the bar and as visible as it's red there.
+    stains: Vec<ui.ImageId> = []
 }
 
 fn bump(x: f32, at: f32, wide: f32) -> f32 { let d = (x - at) / wide; std.f32.exp(0.0 - d * d) }
@@ -92,25 +100,30 @@ fn glass_color(l: f32, wet: f32) -> (f32, f32, f32) {
     (mix(r, mix(70.0, 238.0, t), wet), mix(g, mix(6.0, 47.0, t), wet), mix(b, mix(18.0, 74.0, t), wet))
 }
 
-/// Draws the columns of pixels from `from` to `to`, from the row `top` down. `p` is the size of a point for
-/// a bar at full size.
-fn polish(mut g: Glass, soaked: Vec<f32>, cell_px: f32, p: f32, from: u64, to: u64, top: u64) {
+/// The light of the glass `up` pixels from the bottom, that of the rim, and how much red there can be.
+fn row_light(up: f32, p: f32) -> (f32, f32, f32) {
+    let near = std.f32.max(0.0, 1.0 - up / (REACH_UP * p))
+    (0.15 * near * near, rim(up, p), bump(up, 0.0, p * 6.0))
+}
+
+/// How bright the rim is at this part of the bar's width.
+fn shine_at(across: f32) -> f32 { 0.66 + 0.34 * bump(across, 0.5, 0.3) }
+
+/// How red the glass is at a square of blood, from 0 to 1. It spreads to the sides.
+fn wet_at(soaked: Vec<f32>, at: f32) -> f32 { std.f32.min(1.0, (between(soaked, at - GLOW) + between(soaked, at) * 2.0 + between(soaked, at + GLOW)) * 0.33) }
+
+/// Draws the columns of pixels from `from` to `to`. `p` is the size of a point for a bar at full size.
+fn polish(mut g: Glass, soaked: Vec<f32>, cell_px: f32, p: f32, from: u64, to: u64) {
     let tall = g.h.to_f32()
     let wide = g.w.to_f32()
-    // For each row: the light of the glass, that of the rim, and how much red there can be.
     let rows: Vec<(f32, f32, f32)> = []
-    for y in 0..g.h {
-        let up = tall - y.to_f32() - 0.5
-        let near = std.f32.max(0.0, 1.0 - up / (REACH_UP * p))
-        rows.push((0.15 * near * near, rim(up, p), bump(up, 0.0, p * 6.0)))
-    }
+    for y in 0..g.h { rows.push(row_light(tall - y.to_f32() - 0.5, p)) }
     for x in from..to {
         let across = x.to_f32() + 0.5
         let side = std.f32.min(across, wide - across)
-        let shine = 0.66 + 0.34 * bump(across / wide, 0.5, 0.3)
-        let at = across / cell_px - 0.5
-        let wet = std.f32.min(1.0, (between(soaked, at - GLOW) + between(soaked, at) * 2.0 + between(soaked, at + GLOW)) * 0.33)
-        for y in top..g.h {
+        let shine = shine_at(across / wide)
+        let wet = wet_at(soaked, across / cell_px - 0.5)
+        for y in 0..g.h {
             let (light, edge, red_part) = rows[y]
             let (lit, cover): (f32, f32) = if side > g.cut.middle { (edge, 1.0) } else {
                 let up = tall - y.to_f32() - 0.5
@@ -128,15 +141,36 @@ fn polish(mut g: Glass, soaked: Vec<f32>, cell_px: f32, p: f32, from: u64, to: u
     }
 }
 
-/// The pixels with some red in them, from the first to the one after the last.
-fn reddened(soaked: Vec<f32>, cell_px: f32, w: u64) -> (u64, u64) {
+/// The squares with some red in them, from the first to the one after the last.
+fn reddened(soaked: Vec<f32>) -> (u64, u64) {
     let (lo, hi): (Option<u64>, u64) = (.None, 0)
     for i in 0..soaked.len() {
         if soaked[i] > 0.0 { if lo is .None { lo = .Some(i) }; hi = i }
     }
     let .Some(first) = lo else { return (0, 0) }
-    ((std.f32.max(0.0, first.to_f32() - GLOW - 1.5) * cell_px).to_u64(), std.num.min(w, ((hi.to_f32() + GLOW + 2.5) * cell_px).to_u64() + 1))
+    let spread = GLOW.to_u64() + 1
+    (first.saturating_sub(spread), std.num.min(soaked.len(), hi + spread + 1))
 }
+
+/// The height of what can be red, in pixels.
+fn stain_h(h: u64, p: f32) -> u64 { std.num.min(h, (REACH_UP * p).to_u64()) }
+
+/// The reddest glass, a column of `h` pixels with this much light on its rim.
+fn stain(h: u64, p: f32, shine: f32) -> Vec<u8> {
+    let px: Vec<u8> = []
+    for y in 0..h {
+        let (light, edge, red_part) = row_light(h.to_f32() - y.to_f32() - 0.5, p)
+        let (red, green, blue) = glass_color(light + edge * shine, red_part)
+        for part in [red, green, blue, 255.0] { px.push(part.to_u32().to_u8()) }
+    }
+    px
+}
+
+/// How visible that is, in steps. Windows mixes colors as light does, and this comes closest to mixing them by eye.
+fn stain_step(wet: f32) -> u64 { std.f32.round(std.f32.pow(wet, 1.15) * STAIN_STEPS).to_u64() }
+
+/// The picture for the glass at this part of the bar's width.
+fn stain_kind(across: f32) -> u64 { std.f32.round((shine_at(across) - 0.66) / 0.34 * (STAINS - 1).to_f32()).to_u64() }
 
 /// The space below the bar, a whole number of pixels and at least one.
 fn gap_h(p: Prefs, c: Screen) -> f32 { std.f32.max(1.0, std.f32.round(GAP * basin_of(p, c).k * c.scale)) / c.scale }
@@ -157,46 +191,99 @@ fn ends_w(p: Prefs, c: Screen) -> u64 {
     std.num.min((c.width * c.scale / 2.0).to_u64(), cut_of(whole_h(p, c) * c.scale, LEAN * k, CORNER * k).middle.to_u64() + 2)
 }
 
-/// Draws the glass again where it changed. Returns whether there's a new picture.
+/// Where the ends stop and the rest of the bar starts and stops, in squares of blood.
+fn between_ends(p: Prefs, c: Screen) -> (u64, u64) {
+    let cell_px = basin_of(p, c).cell * c.scale
+    let n = ends_w(p, c).to_f32()
+    let last = ((std.f32.round(c.width * c.scale) - n) / cell_px + 0.01).to_u64()
+    (std.num.min(last, std.f32.ceil(n / cell_px - 0.01).to_u64()), last)
+}
+
+/// Draws the glass again where it changed. Returns whether it did.
 fn refresh_glass(mut c: Screen, prefs: Prefs, mut w: ui.Window, flowed: bool) -> bool needs { ui.WindowHost } {
-    let basin = basin_of(prefs, c)
     let wide = std.f32.round(c.width * c.scale).to_u64()
     let tall = std.f32.round(whole_h(prefs, c) * c.scale).to_u64()
     if wide == 0 { return false }
     let fresh = c.glass.image.is_none() || c.glass.w != wide || c.glass.h != tall
     let turned = fresh || c.glass.shut != c.shut
     if !turned && !flowed { return false }
-    if turned { c.glass.cut = ends(prefs, c, c.scale); c.glass.shut = c.shut }
-    if fresh { c.glass.w = wide; c.glass.h = tall; c.glass.px = std.Vec.filled<u8>(wide * tall * 4, 0) }
+    let basin = basin_of(prefs, c)
     let cell_px = basin.cell * c.scale
     let p = basin.k * c.scale
-    let (from, to) = reddened(c.blood.soaked, cell_px, wide)
-    let (first, last) = if fresh { (0u64, wide) }
-        else if c.glass.to == 0 { (from, to) }
-        else if to == 0 { (c.glass.from, c.glass.to) }
-        else { (std.num.min(from, c.glass.from), std.num.max(to, c.glass.to)) }
-    c.glass.from = from
-    c.glass.to = to
-    if turned && !fresh {
-        let n = ends_w(prefs, c)
-        polish(mut c.glass, c.blood.soaked, cell_px, p, 0, n, 0)
-        polish(mut c.glass, c.blood.soaked, cell_px, p, wide - n, wide, 0)
+    let (first, last) = between_ends(prefs, c)
+    let (a, b) = (std.f32.round(first.to_f32() * cell_px).to_u64(), std.f32.round(last.to_f32() * cell_px).to_u64())
+    if turned { c.glass.cut = ends(prefs, c, c.scale); c.glass.shut = c.shut }
+    if fresh {
+        c.glass.w = wide
+        c.glass.h = tall
+        c.glass.px = std.Vec.filled<u8>(wide * tall * 4, 0)
+        polish(mut c.glass, [], cell_px, p, a, b)
+        c.glass.image = w.replace_image(c.glass.image, c.glass.px, wide, tall)
+        for id in c.glass.stains { w.release_image(id) }
+        c.glass.stains = []
     }
-    if last <= first && !turned { return false }
-    // Above the light, only the ends ever change.
-    polish(mut c.glass, c.blood.soaked, cell_px, p, first, last, if fresh { 0 } else { tall.saturating_sub((REACH_UP * p).to_u64()) })
-    c.glass.image = w.replace_image(c.glass.image, c.glass.px, wide, tall)
+    let (from, to) = reddened(c.blood.soaked)
+    if to > 0 { while prepare_glass(mut c, prefs, mut w) {} }
+    let red = to > 0 && (from < first || to > last)
+    if turned || red || c.glass.red {
+        c.glass.red = red
+        polish(mut c.glass, c.blood.soaked, cell_px, p, 0, a)
+        polish(mut c.glass, c.blood.soaked, cell_px, p, b, wide)
+        c.glass.ends = tiles_of(c.glass.px, wide, 0, a)
+        for t in tiles_of(c.glass.px, wide, b, wide) { c.glass.ends.push(t) }
+    }
+    true
+}
+
+/// Draws the next picture of red glass. Returns whether one was missing.
+fn prepare_glass(mut c: Screen, prefs: Prefs, mut w: ui.Window) -> bool needs { ui.WindowHost } {
+    let i = c.glass.stains.len()
+    if i == STAINS || c.glass.h == 0 { return false }
+    let p = basin_of(prefs, c).k * c.scale
+    let h = stain_h(c.glass.h, p)
+    c.glass.stains.push(w.replace_image(ui.ImageId.none(), stain(h, p, 0.66 + 0.34 * i.to_f32() / (STAINS - 1).to_f32()), 1, h))
     true
 }
 
 fn draw_glass(p: Prefs, c: Screen, mut v: ui.View<Msg>) {
     if c.glass.image.is_none() { return }
-    v.col("glass", ui.Box { w: .Fixed(c.width), h: .Fill }) { mut v => v.image("bar", ui.Size { w: c.width, h: whole_h(p, c) }, c.glass.image) }
+    let size = ui.Size { w: c.width, h: whole_h(p, c) }
+    v.stack("glass", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h) }) { mut v =>
+        draw_tiles(c.glass.ends, c.scale, mut v)
+        v.image("bar", size, c.glass.image)
+        let (from, to) = reddened(c.blood.soaked)
+        let (first, last) = between_ends(p, c)
+        if to > first && from < last { draw_stains(p, c, std.num.max(from, first), std.num.min(to, last), mut v) }
+    }
 }
 
-/// The shadow's picture, drawn when the bar's size or its ends change.
-struct Shade { image: ui.ImageId = ui.ImageId.none(), px: Vec<u8> = [], w: u64 = 0, h: u64 = 0, shut: f32 = 0.0 }
+/// Which red picture a square of blood gets, and how visible that is.
+fn stain_of(c: Screen, i: u64) -> (u64, u64) { (stain_kind((i.to_f32() + 0.5) / c.blood.soaked.len().to_f32()), stain_step(wet_at(c.blood.soaked, i.to_f32()))) }
 
+/// The red glass for the squares of blood from `from` to `to`. Those that look the same are one picture.
+fn draw_stains(p: Prefs, c: Screen, from: u64, to: u64, mut v: ui.View<Msg>) {
+    let basin = basin_of(p, c)
+    let h = stain_h(c.glass.h, basin.k * c.scale).to_f32() / c.scale
+    v.col("stains", ui.Box { h: .Fill }) { mut v =>
+        v.spacer("above", .Fixed(1.0), .Fixed(whole_h(p, c) - h))
+        v.row("columns", ui.Box { h: .Fixed(h) }) { mut v =>
+            v.spacer("to", .Fixed(from.to_f32() * basin.cell), .Fixed(1.0))
+            let x = from
+            while x < to {
+                let (kind, step) = stain_of(c, x)
+                let end = x + 1
+                while end < to && stain_of(c, end) == (kind, step) { end += 1 }
+                let w = (end - x).to_f32() * basin.cell
+                if step == 0 { v.spacer("$x", .Fixed(w), .Fixed(1.0)) }
+                else { v.image_styled("$x", ui.Size { w, h }, c.glass.stains[kind], v.style(ui.Style { opacity: step.to_f32() / STAIN_STEPS })) }
+                x = end
+            }
+        }
+    }
+}
+
+/// The shadow, drawn again when the bar's size or its ends change. Sizes are in pixels.
+struct Shade { tiles: Vec<Tile> = [], w: u64 = 0, h: u64 = 0, shut: f32 = 0.0 }
 /// How dark the shadow is, from 0 to 1, at `d` from the bar's outline, which is below 0 outside. `far` is
 /// where it ends. There's none on the bar itself.
 fn shadow(d: f32, far: f32) -> f32 {
@@ -208,36 +295,30 @@ fn shadow(d: f32, far: f32) -> f32 {
 /// doesn't show there. `closed` is how far the ends are.
 fn seam(d: f32, far: f32, closed: f32) -> f32 { mix(shadow(d, far), 1.0, closed) }
 
-/// Draws the shadow again if the bar's shape changed. Returns whether there's a new picture.
-fn refresh_shade(mut c: Screen, prefs: Prefs, mut w: ui.Window) -> bool needs { ui.WindowHost } {
+/// That for a pixel this far from the side and bottom of a bar cut like this, from 0 to 255.
+fn shade_at(cut: Cut, side: f32, up: f32, far: f32, closed: f32) -> u32 {
+    let (d, _) = to_edge(cut, side, up)
+    ((if up > 0.0 { shadow(d, far) } else { seam(d, far, closed) }) * 255.0).to_u32()
+}
+
+/// Draws the shadow again if the bar's shape changed. Returns whether it did.
+fn refresh_shade(mut c: Screen, prefs: Prefs) -> bool {
     let bar = std.f32.round(whole_h(prefs, c) * c.scale)
     let far = std.f32.round(gap_h(prefs, c) * c.scale)
     let wide = std.f32.round(c.width * c.scale).to_u64()
     let tall = (bar + far).to_u64()
-    if wide == 0 { return false }
-    let fresh = c.shade.image.is_none() || c.shade.w != wide || c.shade.h != tall
-    if !fresh && c.shade.shut == c.shut { return false }
-    if fresh { c.shade.w = wide; c.shade.h = tall; c.shade.px = std.Vec.filled<u8>(wide * tall * 4, 0) }
-    c.shade.shut = c.shut
+    if wide == 0 || (c.shade.w == wide && c.shade.h == tall && c.shade.shut == c.shut) { return false }
     let cut = ends(prefs, c, c.scale)
-    let n = ends_w(prefs, c)
     let closed = ease(c.shut)
-    for y in 0..tall {
-        let up = bar - y.to_f32() - 0.5
-        for x in 0..wide {
-            // Under the bar there's only something to change at the ends.
-            if up > 0.0 && x >= n && x < wide - n { continue }
-            let across = x.to_f32() + 0.5
-            let (d, _) = to_edge(cut, std.f32.min(across, wide.to_f32() - across), up)
-            let dark = if up > 0.0 { shadow(d, far) } else { seam(d, far, closed) }
-            c.shade.px[(y * wide + x) * 4 + 3] = (dark * 255.0).to_u32().to_u8()
-        }
-    }
-    c.shade.image = w.replace_image(c.shade.image, c.shade.px, wide, tall)
+    // Both ends are the same, and between them there's only something below the bar.
+    let n = ends_w(prefs, c)
+    let px = std.Vec.filled<u8>(n * tall * 4, 0)
+    for y in 0..tall { for x in 0..n { px[(y * n + x) * 4 + 3] = shade_at(cut, x.to_f32() + 0.5, bar - y.to_f32() - 0.5, far, closed).to_u8() } }
+    let tiles = tiles_of(px, n, 0, n)
+    for t in mirrored(tiles, wide) { tiles.push(t) }
+    for y in bar.to_u64()..tall { tiles.push(Tile { x: n, y, w: wide - n * 2, h: 1, ink: shade_at(cut, wide.to_f32() / 2.0, bar - y.to_f32() - 0.5, far, closed) << 24 }) }
+    c.shade = Shade { tiles, w: wide, h: tall, shut: c.shut }
     true
 }
-fn draw_shade(c: Screen, mut v: ui.View<Msg>) {
-    v.col("shade", ui.Box { h: .Fill }) { mut v =>
-        if !c.shade.image.is_none() { v.image("shadow", ui.Size { w: c.width, h: c.shade.h.to_f32() / c.scale }, c.shade.image) }
-    }
-}
+
+fn draw_shade(c: Screen, mut v: ui.View<Msg>) { v.stack("shade", ui.Box { h: .Fill }) { mut v => draw_tiles(c.shade.tiles, c.scale, mut v) } }

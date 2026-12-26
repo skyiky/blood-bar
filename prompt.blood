@@ -46,6 +46,7 @@ const NEED_ROWS: u64 = 12
 const NEED_WAIT: u64 = 12
 const QUESTION_WAIT: u64 = 7
 const LAUNCH_ICON: f32 = 18.0
+const LAUNCH_ICONS_AT_ONCE: u64 = 2
 /// How far to scroll per line, in points. A wheel notch is 24.
 const SCROLL_STEP: f32 = 8.0
 /// Letters in a row at full width.
@@ -69,11 +70,11 @@ struct Launch {
 /// Something the panel can do. The numbers are positions in `Prompt.apps` and `Prompt.past`.
 @derive(Copy, Eq) enum Hit { App(u64), Power(Power), Ask, Files, Web, Current, Past(u64) }
 
-/// The pictures of the launcher's left and right side, and of the upper end between them, which is stretched. Sizes
-/// are in pixels, and `p` is the size of a point for a bar at full size.
+/// The launcher's left and right side, and a picture of the upper end between them, which is stretched. Sizes are in
+/// pixels, and `p` is the size of a point for a bar at full size.
 struct Sides {
-    left: ui.ImageId = ui.ImageId.none()
-    right: ui.ImageId = ui.ImageId.none()
+    left: Vec<Tile> = []
+    right: Vec<Tile> = []
     top: ui.ImageId = ui.ImageId.none()
     w: u64 = 0
     h: u64 = 0
@@ -112,6 +113,7 @@ struct Prompt {
     /// The arrow keys went into the list, so its names show in full until more is typed.
     browsing: bool = false
     sides: Sides = Sides {}
+    drawn: Vec<Drawn> = []
     /// The lamp's light on it.
     light: ui.ImageId = ui.ImageId.none()
     /// Shows the answer instead of the list. What's typed is then a reply.
@@ -481,25 +483,22 @@ fn lay_plate(mut px: Vec<u8>, at: u64, l: f32, line: f32, cover: f32) {
     px[at + 3] = std.f32.round(cover * 255.0).to_u32().to_u8()
 }
 
-/// Draws the left and the right side.
-fn draw_sides(w: u64, h: u64, scale: f32, p: f32) -> (Vec<u8>, Vec<u8>) {
-    let (left, right) = (std.Vec.filled<u8>(w * h * 4, 0), std.Vec.filled<u8>(w * h * 4, 0))
+/// Draws the left side. The right one is the same the other way around.
+fn draw_side(w: u64, h: u64, scale: f32, p: f32) -> Vec<u8> {
+    let px = std.Vec.filled<u8>(w * h * 4, 0)
     let (tall, line, round) = (h.to_f32(), line_px(scale), PROMPT_RADIUS * scale)
     for y in 0..h {
         let down = y.to_f32() + 0.5
         let light = top_light(down, p)
         for x in 0..w {
             let side = x.to_f32() + 0.5
-            let at = (y * w + x) * 4
             let d = to_outline(side, down, tall, round)
             let l = light
             if d < rim_reach(p) { l += rim(std.f32.max(0.0, d), p) * RIM_ENDS * rim_level(faces_up(side, down, round), down, tall) }
-            lay_plate(mut left, at, l, 1.0 - std.num.clamp(d - line + 0.5, 0.0, 1.0), std.num.clamp(d + 0.5, 0.0, 1.0))
-            let other = (y * w + w - 1 - x) * 4
-            for k in 0..4u64 { right[other + k] = left[at + k] }
+            lay_plate(mut px, (y * w + x) * 4, l, 1.0 - std.num.clamp(d - line + 0.5, 0.0, 1.0), std.num.clamp(d + 0.5, 0.0, 1.0))
         }
     }
-    (left, right)
+    px
 }
 
 /// Draws the upper end between the sides. Like on the bar, the rim is brightest in the middle.
@@ -516,45 +515,39 @@ fn draw_top(w: u64, h: u64, scale: f32, p: f32) -> Vec<u8> {
     px
 }
 
-/// Draws the sides again if the height changed. Returns whether there are new pictures.
+/// Draws the sides again if the height changed. Returns whether it did.
 fn refresh_sides(mut s: State, mut win: ui.Window) -> bool needs { ui.WindowHost } {
     let c = s.screens[s.at]
     let (scale, p) = (c.scale, basin_of(s.prefs, c).k * c.scale)
     let h = std.f32.round(prompt_now(s).1 * scale).to_u64()
-    let old = s.prompt.sides
-    let same = old.scale == scale && old.p == p
-    if old.h == h && same { return false }
+    let same = s.prompt.sides.scale == scale && s.prompt.sides.p == p
+    if s.prompt.sides.h == h && same { return false }
     let w = sides_w(scale, p)
     let top_h = (REACH_UP * p).to_u64() + 1
-    let (left, right) = draw_sides(w, h, scale, p)
-    s.prompt.sides = Sides {
-        left: win.replace_image(old.left, left, w, h)
-        right: win.replace_image(old.right, right, w, h)
-        top: if same { old.top } else { win.replace_image(old.top, draw_top(TOP_W, top_h, scale, p), TOP_W, top_h) }
-        w, h, top_h, scale, p
-    }
+    let left = tiles_of(draw_side(w, h, scale, p), w, 0, w)
+    let top = if same { s.prompt.sides.top } else { win.replace_image(s.prompt.sides.top, draw_top(TOP_W, top_h, scale, p), TOP_W, top_h) }
+    s.prompt.sides = Sides { right: mirrored(left, w), left, top, w, h, top_h, scale, p }
     true
 }
 
 // ---------------------------------------------------------------- drawing
 
 /// The launcher itself, `w` points wide, behind what's in it.
-fn draw_plate(p: Prompt, w: f32, mut v: ui.View<Msg>) {
-    let at = p.sides
-    if at.left.is_none() { return }
+fn draw_plate(at: Sides, w: f32, mut v: ui.View<Msg>) {
+    if at.left.is_empty() { return }
     let size = ui.Size { w: at.w.to_f32() / at.scale, h: at.h.to_f32() / at.scale }
     let line = line_px(at.scale) / at.scale
     let fill = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(PROMPT_FILL, 1.0)), corners: .Sharp })
     let edge = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(PROMPT_LINE, 1.0)), corners: .Sharp })
     v.row("plate", ui.Box { h: .Fixed(size.h) }) { mut v =>
-        v.image("left", size, at.left)
+        v.stack("left", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h) }) { mut v => draw_tiles(at.left, at.scale, mut v) }
         v.col("middle", ui.Box { w: .Fixed(w - size.w * 2.0), h: .Fill }) { mut v =>
             let top = ui.Size { w: w - size.w * 2.0, h: at.top_h.to_f32() / at.scale }
             v.image("top", top, at.top)
             v.rect("fill", ui.Box { h: .Fixed(size.h - top.h - line), style: fill })
             v.rect("bottom", ui.Box { h: .Fixed(line), style: edge })
         }
-        v.image("right", size, at.right)
+        v.stack("right", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h) }) { mut v => draw_tiles(at.right, at.scale, mut v) }
     }
 }
 

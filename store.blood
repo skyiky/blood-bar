@@ -8,7 +8,12 @@ fn settle(mut s: State) needs { Win, std.sys.Fs } {
     let old = s.saved
     s.saved = s.prefs
     save_settings(s)
-    if bar_h(old) != bar_h(s.prefs) { for n in 0..s.screens.len() { if s.screens[n].hwnd != 0 { dock(mut s, n) } } }
+    if bar_h(old) == bar_h(s.prefs) { return }
+    for n in 0..s.screens.len() {
+        // Until now, their pictures were stretched.
+        redraw_icons(mut s, n)
+        if s.screens[n].hwnd != 0 { dock(mut s, n) }
+    }
 }
 
 fn pins_path(s: State) -> str { "${s.dir}\\pins.txt" }
@@ -37,8 +42,7 @@ fn keep_ask(mut s: State) needs { std.sys.Fs } {
 fn set_prefs(mut s: State, next: Prefs) {
     let old = s.prefs
     s.prefs = next
-    let grew = old.height != next.height
-    if grew || old.creatures != next.creatures { for n in 0..s.screens.len() { redraw_icons(mut s, n) } }
+    if old.creatures != next.creatures { for n in 0..s.screens.len() { redraw_icons(mut s, n) } }
 }
 
 /// Loads the saved pins. The first run copies them from the Windows taskbar.

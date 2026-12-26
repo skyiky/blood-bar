@@ -109,6 +109,7 @@ static AppList read_apps(void) {
 // Lists the apps, then loads their icons one at a time. Only this thread changes the list.
 static DWORD WINAPI apps_thread(void *arg) {
     int size = (int)(intptr_t)arg;
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
     CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
     AppList next = read_apps(), old = g_apps;
     AcquireSRWLockExclusive(&g_apps_lock);
@@ -458,17 +459,6 @@ static void set_radio(bool on) {
     WlanFreeMemory(r);
 }
 
-void bar_wifi_radio(uint32_t on) {
-    AcquireSRWLockExclusive(&g_wlan_lock);
-    set_radio(on);
-    ReleaseSRWLockExclusive(&g_wlan_lock);
-}
-
-void bar_wifi_leave(void) {
-    AcquireSRWLockExclusive(&g_wlan_lock);
-    if (wifi_card()) WlanDisconnect(g_wlan, &g_card, NULL);
-    ReleaseSRWLockExclusive(&g_wlan_lock);
-}
 
 static void put_xml(wchar_t *out, size_t cap, const wchar_t *s) {
     for (; *s; s++) {
@@ -536,12 +526,51 @@ static DWORD join(const uint8_t *ssid, size_t ssid_n, const uint8_t *key, size_t
     return e;
 }
 
-// Returns 0 if Windows started trying.
-uint32_t bar_wifi_join(const uint8_t *ssid, size_t ssid_n, const uint8_t *key, size_t key_n) {
+enum { WIFI_OFF, WIFI_ON, WIFI_LEAVE, WIFI_JOIN };
+
+typedef struct { int what; size_t ssid_n, key_n; uint8_t ssid[DOT11_SSID_MAX_LENGTH], key[256]; } WifiTask;
+
+static DWORD WINAPI wifi_thread(void *arg) {
+    WifiTask *t = arg;
     AcquireSRWLockExclusive(&g_wlan_lock);
-    DWORD e = join(ssid, ssid_n, key, key_n);
+    if (t->what == WIFI_JOIN) {
+        // The list says that it failed, as it does when the network refuses later.
+        if (join(t->ssid, t->ssid_n, t->key, t->key_n)) {
+            AcquireSRWLockExclusive(&g_fail_lock);
+            g_failed.uSSIDLength = (ULONG)t->ssid_n;
+            memcpy(g_failed.ucSSID, t->ssid, t->ssid_n);
+            ReleaseSRWLockExclusive(&g_fail_lock);
+        }
+    } else if (t->what != WIFI_LEAVE) {
+        set_radio(t->what == WIFI_ON);
+    } else if (wifi_card()) {
+        WlanDisconnect(g_wlan, &g_card, NULL);
+    }
     ReleaseSRWLockExclusive(&g_wlan_lock);
-    return e;
+    SecureZeroMemory(t, sizeof *t);
+    free(t);
+    return 0;
+}
+
+// Runs on its own thread, because Windows can take a few tenths of a second for these.
+static void wifi_do(WifiTask task) {
+    WifiTask *t = malloc(sizeof *t);
+    if (!t) return;
+    *t = task;
+    HANDLE h = CreateThread(NULL, 0, wifi_thread, t, 0, NULL);
+    if (h) CloseHandle(h); else free(t);
+}
+
+void bar_wifi_radio(uint32_t on) { wifi_do((WifiTask){.what = on ? WIFI_ON : WIFI_OFF}); }
+void bar_wifi_leave(void) { wifi_do((WifiTask){.what = WIFI_LEAVE}); }
+
+void bar_wifi_join(const uint8_t *ssid, size_t ssid_n, const uint8_t *key, size_t key_n) {
+    WifiTask t = {.what = WIFI_JOIN, .ssid_n = ssid_n, .key_n = key_n};
+    if (ssid_n > sizeof t.ssid || key_n > sizeof t.key) return;
+    memcpy(t.ssid, ssid, ssid_n);
+    memcpy(t.key, key, key_n);
+    wifi_do(t);
+    SecureZeroMemory(&t, sizeof t);
 }
 
 void bar_panels_stop(void) {

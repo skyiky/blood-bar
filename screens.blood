@@ -32,12 +32,15 @@ struct Screen {
     glass: Glass = Glass {}
     shade: Shade = Shade {}
     lamp: Lamp = Lamp {}
+    drawn: Vec<Drawn> = []
 }
 
 /// An app's pictures on one screen. Pictures belong to a window, and are as sharp as its screen.
 @derive(Copy) struct Look {
     icon: ui.ImageId = ui.ImageId.none()
     icon_tried: bool = false
+    /// The number of the last lookup for it.
+    ticket: u64 = 0
     /// How its creature was last drawn.
     face: Option<Face> = .None
     /// The app's badge, and the picture number it was made from.

@@ -15,22 +15,27 @@ const LIT_LEVEL: f32 = 0.90
 const HOVER_LEVEL: f32 = 0.09
 /// How fast it goes out: at this rate per second. It's dark after about a fifth of a second.
 const FADE_RATE: f32 = 28.0
-/// Steps from white to crimson, and from dark to bright.
-const HUE_STEPS: f32 = 16.0
+/// Steps from dark to bright.
 const SHADES: u64 = 1023
 /// Seconds between two breaths while OpenCode works.
 const BREATH_S: f64 = 3.4
+/// The least change in between that's worth drawing.
+const BREATH_STEP: f32 = 0.003
 /// The letters on the sign.
 const SIGN_INK: u32 = 0x17171b
 const SIGN_FAINT: u32 = 0x5a5a63
 const SIGN_BACK: u32 = 0xdfe2e9
 
-/// The pictures of the plate when it's dim and when it's lit, which is on top and as visible as `glow`.
+/// The pictures of the plate when it's dim, lit and crimson. The last two are on top, as visible as `glow` and `hue`
+/// say.
 struct Lamp {
     dim: ui.ImageId = ui.ImageId.none()
     lit: ui.ImageId = ui.ImageId.none()
+    red: ui.ImageId = ui.ImageId.none()
     /// What they were drawn for.
     shape: Shape = Shape {}
+    /// The lit plate at the heights it has on its way to a sign.
+    signs: Vec<Sign> = []
     glow: f32 = 0.0
     /// How fast that changes, for a second.
     pace: f32 = 0.0
@@ -38,8 +43,12 @@ struct Lamp {
     hue: f32 = 0.0
 }
 
-/// In pixels, apart from the hue, which is counted in steps.
-@derive(Copy, Eq) struct Shape { w: u64 = 0, h: u64 = 0, bar: u64 = 0, whole: u64 = 0, hue: u64 = 0 }
+/// In pixels.
+@derive(Copy, Eq) struct Shape { w: u64 = 0, h: u64 = 0, bar: u64 = 0, whole: u64 = 0 }
+
+/// A lit plate that's `h` pixels high, in three pictures. The one in the middle is stretched, so growing takes no new
+/// ones.
+@derive(Copy) struct Sign { h: u64, left: ui.ImageId, middle: ui.ImageId, right: ui.ImageId }
 
 /// How much light there is, from 0 to 1: on the plate's edge, how much more in its middle, on the glass close
 /// by and further away, and on the bar's rim below.
@@ -90,11 +99,11 @@ fn lay_light(mut px: Vec<u8>, at: u64, l: f32, shades: Vec<u8>) {
     for i in 0..4u64 { px[at + i] = shades[from + i] }
 }
 
-/// Draws the plate and its light, on nothing. `p` is the size of a point for a bar at full size. It's drawn
-/// again for every step while it grows, so what's the same along a row or column is only worked out once.
-fn shine(b: Beam, shape: Shape, wide: u64, p: f32) -> Vec<u8> {
+/// Draws the plate and its light, on nothing. `p` is the size of a point for a bar at full size. What's the same
+/// along a row or column is only worked out once.
+fn shine(b: Beam, shape: Shape, wide: u64, p: f32, hue: f32) -> Vec<u8> {
     let px = std.Vec.filled<u8>(wide * shape.whole * 4, 0)
-    let shades = lamp_shades(shape.hue.to_f32() / HUE_STEPS)
+    let shades = lamp_shades(hue)
     let (half_w, half_h) = (shape.w.to_f32() / 2.0, shape.h.to_f32() / 2.0)
     let middle = lamp_top(shape).to_f32() + half_h
     let round = LAMP_ROUND * p
@@ -138,34 +147,88 @@ fn lamp_span(shape: Shape, p: f32) -> u64 { shape.w + (SPILL * p).to_u64() * 2 }
 /// How far the plate has grown into a sign, from 0 to 1.
 fn grown(s: State, c: Screen) -> f32 { if s.toasts.note.id != 0 && prompt_spot(s, c).1 >= PROMPT_MIN { ease(s.toasts.slide) } else { 0.0 } }
 
-/// The plate's middle, width and height on the bar, in points.
-fn lamp_spot(s: State, c: Screen) -> (f32, f32, f32) {
+/// The plate's middle, width and height on the bar, in points, when it has grown this far.
+fn lamp_spot(s: State, c: Screen, t: f32) -> (f32, f32, f32) {
     let (x, w) = prompt_spot(s, c)
-    let t = grown(s, c)
     let small = std.f32.min(scaled(s.prefs, LAMP_W), w - 6.0)
-    (x + w / 2.0, if t > 0.0 { mix(small, sign_w(s, c), t) } else { small }, if t > 0.0 { mix(scaled(s.prefs, LAMP_H), scaled(s.prefs, SIGN_H), t) } else { scaled(s.prefs, LAMP_H) })
+    (x + w / 2.0, if t > 0.0 { mix(small, sign_w(s, c), t) } else { small }, mix(scaled(s.prefs, LAMP_H), scaled(s.prefs, SIGN_H), t))
 }
 
-fn shape_of(s: State, c: Screen) -> Shape {
-    let (_, w, h) = lamp_spot(s, c)
+fn shape_of(s: State, c: Screen, t: f32) -> Shape {
+    let (_, w, h) = lamp_spot(s, c, t)
     let bar = std.f32.round(bar_h(s.prefs) * c.scale).to_u64()
     // As even as the bar's height, so there's the same space above and below.
     let tall = (h * c.scale).to_u64() / 2 * 2 + bar % 2
-    Shape { w: (w * c.scale / 2.0).to_u64() * 2, h: tall, bar, whole: std.f32.round(whole_h(s.prefs, c) * c.scale).to_u64(), hue: std.f32.round(c.lamp.hue * HUE_STEPS).to_u64() }
+    Shape { w: (w * c.scale / 2.0).to_u64() * 2, h: tall, bar, whole: std.f32.round(whole_h(s.prefs, c) * c.scale).to_u64() }
 }
 
-/// Draws the plate again if its shape or color changed. Returns whether there are new pictures.
+/// The columns from `from` to `to` of a picture that's `w` wide.
+fn columns_of(px: Vec<u8>, w: u64, from: u64, to: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for y in 0..px.len() / 4 / w { for i in (y * w + from) * 4..(y * w + to) * 4 { out.push(px[i]) } }
+    out
+}
+
+/// How wide the pictures at both ends of a sign are: its light, and the plate's corners.
+fn sign_end(p: f32) -> u64 { (SPILL * p).to_u64() + std.f32.ceil(LAMP_ROUND * p).to_u64() + 2 }
+
+/// Draws the pictures of a sign, as wide as one can be.
+fn new_sign(s: State, c: Screen, h: u64, mut w: ui.Window) -> Sign needs { ui.WindowHost } {
+    let p = basin_of(s.prefs, c).k * c.scale
+    let shape = Shape { w: (scaled(s.prefs, PROMPT_W) * c.scale / 2.0).to_u64() * 2, h, ..c.lamp.shape }
+    let (wide, end) = (lamp_span(shape, p), sign_end(p))
+    let px = shine(lit_beam(), shape, wide, p, 0.0)
+    Sign {
+        h
+        left: w.replace_image(ui.ImageId.none(), columns_of(px, wide, 0, end), end, shape.whole)
+        middle: w.replace_image(ui.ImageId.none(), columns_of(px, wide, end, wide - end), wide - end * 2, shape.whole)
+        right: w.replace_image(ui.ImageId.none(), columns_of(px, wide, wide - end, wide), end, shape.whole)
+    }
+}
+
+fn sign_of(l: Lamp, h: u64) -> Option<Sign> {
+    for it in l.signs { if it.h == h { return .Some(it) } }
+    .None
+}
+
+/// Draws the plate again if its shape changed, and what else is needed now. Returns whether there are new pictures.
 fn refresh_lamp(mut s: State, n: u64, mut w: ui.Window) -> bool needs { ui.WindowHost } {
-    let want = shape_of(s, s.screens[n])
-    if want.w == 0 || want == s.screens[n].lamp.shape { return false }
+    let want = shape_of(s, s.screens[n], 0.0)
+    if want.w == 0 { return false }
     let p = basin_of(s.prefs, s.screens[n]).k * s.screens[n].scale
     let wide = lamp_span(want, p)
-    s.screens[n].lamp.shape = want
-    // It can't be seen below the sign, so while that changes there's no need for it.
-    let covered = grown(s, s.screens[n]) > 0.0 && s.screens[n].lamp.glow > 0.8
-    s.screens[n].lamp.dim = if covered { w.release_image(s.screens[n].lamp.dim); ui.ImageId.none() } else { w.replace_image(s.screens[n].lamp.dim, shine(dim_beam(), want, wide, p), wide, want.whole) }
-    s.screens[n].lamp.lit = w.replace_image(s.screens[n].lamp.lit, shine(lit_beam(), want, wide, p), wide, want.whole)
-    true
+    let drawn = want != s.screens[n].lamp.shape
+    if drawn {
+        s.screens[n].lamp.shape = want
+        s.screens[n].lamp.dim = w.replace_image(s.screens[n].lamp.dim, shine(dim_beam(), want, wide, p, 0.0), wide, want.whole)
+        s.screens[n].lamp.lit = w.replace_image(s.screens[n].lamp.lit, shine(lit_beam(), want, wide, p, 0.0), wide, want.whole)
+        w.release_image(s.screens[n].lamp.red)
+        s.screens[n].lamp.red = ui.ImageId.none()
+        for it in s.screens[n].lamp.signs { w.release_image(it.left); w.release_image(it.middle); w.release_image(it.right) }
+        s.screens[n].lamp.signs = []
+    }
+    if s.screens[n].lamp.hue > 0.0 && s.screens[n].lamp.red.is_none() {
+        s.screens[n].lamp.red = w.replace_image(ui.ImageId.none(), shine(lit_beam(), want, wide, p, 1.0), wide, want.whole)
+        drawn = true
+    }
+    let t = grown(s, s.screens[n])
+    if t > 0.0 {
+        let h = shape_of(s, s.screens[n], t).h
+        if sign_of(s.screens[n].lamp, h) is .None { let it = new_sign(s, s.screens[n], h, mut w); s.screens[n].lamp.signs.push(it); drawn = true }
+    }
+    drawn
+}
+
+/// Draws one more picture that a notification will need, while there's time. Returns whether there was one.
+fn prepare_lamp(mut s: State, n: u64, mut w: ui.Window) -> bool needs { ui.WindowHost } {
+    if !s.prefs.popups || s.screens[n].lamp.shape.w == 0 || !has_room(s, n) { return false }
+    let h = s.screens[n].lamp.shape.h
+    let most = shape_of(s, s.screens[n], 1.0).h
+    while h <= most {
+        if sign_of(s.screens[n].lamp, h) is .None { let it = new_sign(s, s.screens[n], h, mut w); s.screens[n].lamp.signs.push(it); return true }
+        h += 2
+    }
+    false
 }
 
 // ---------------------------------------------------------------- how bright
@@ -200,7 +263,7 @@ fn glow_lamps(mut s: State, now: f64, dt: f32) -> bool {
         let (glow, pace) = (s.screens[n].lamp.glow, s.screens[n].lamp.pace)
         if glow == to && pace == 0.0 { continue }
         if breathes(s) && pace == 0.0 && std.f32.abs(to - glow) < 0.06 {
-            if std.f32.abs(to - glow) >= 0.008 { s.screens[n].lamp.glow = to; moved = true }
+            if std.f32.abs(to - glow) >= BREATH_STEP { s.screens[n].lamp.glow = to; moved = true }
             continue
         }
         moved = true
@@ -227,6 +290,7 @@ fn shine_below(w: u64, h: u64, p: f32) -> Vec<u8> {
     }
     px
 }
+
 /// Draws that light once for the open launcher, which stretches it to its width. Returns whether it did.
 fn refresh_light(mut s: State, mut w: ui.Window) -> bool needs { ui.WindowHost } {
     if !s.prompt.light.is_none() { return false }
@@ -241,17 +305,31 @@ fn refresh_light(mut s: State, mut w: ui.Window) -> bool needs { ui.WindowHost }
 /// The plate, behind what's on the bar.
 fn draw_lamp(s: State, c: Screen, mut v: ui.View<Msg>) {
     if c.lamp.lit.is_none() { return }
-    let shape = c.lamp.shape
-    let wide = lamp_span(shape, basin_of(s.prefs, c).k * c.scale)
-    let (middle, _, _) = lamp_spot(s, c)
-    let left = std.f32.round(middle * c.scale) - wide.to_f32() / 2.0
-    let size = ui.Size { w: wide.to_f32() / c.scale, h: shape.whole.to_f32() / c.scale }
+    let l = c.lamp
+    let t = grown(s, c)
+    let p = basin_of(s.prefs, c).k * c.scale
+    let middle = std.f32.round(lamp_spot(s, c, t).0 * c.scale)
+    let wide = lamp_span(l.shape, p).to_f32()
+    let size = ui.Size { w: wide / c.scale, h: l.shape.whole.to_f32() / c.scale }
     v.row("lamp", ui.Box { h: .Fill }) { mut v =>
-        v.spacer("to", .Fixed(left / c.scale), .Fixed(1.0))
+        v.spacer("to", .Fixed((middle - wide / 2.0) / c.scale), .Fixed(1.0))
         v.stack("plate", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h) }) { mut v =>
-            if !c.lamp.dim.is_none() { v.image("dim", size, c.lamp.dim) }
-            if c.lamp.glow > 0.0 { v.image_styled("lit", size, c.lamp.lit, v.style(ui.Style { opacity: c.lamp.glow })) }
+            // It can't be seen below the sign.
+            if t == 0.0 || l.glow <= 0.8 { v.image("dim", size, l.dim) }
+            if t == 0.0 && l.glow > 0.0 && l.hue < 1.0 { v.image_styled("lit", size, l.lit, v.style(ui.Style { opacity: l.glow * (1.0 - l.hue) })) }
+            if l.glow > 0.0 && l.hue > 0.0 && !l.red.is_none() { v.image_styled("red", size, l.red, v.style(ui.Style { opacity: l.glow * l.hue })) }
         }
+    }
+    if t == 0.0 || l.glow == 0.0 { return }
+    let now = shape_of(s, c, t)
+    let .Some(sign) = sign_of(l, now.h) else { return }
+    let end = sign_end(p).to_f32()
+    let whole = lamp_span(now, p).to_f32()
+    v.row("sign", ui.Box { h: .Fill, style: v.style(ui.Style { opacity: l.glow * (1.0 - l.hue) }) }) { mut v =>
+        v.spacer("to", .Fixed((middle - whole / 2.0) / c.scale), .Fixed(1.0))
+        v.image("left", ui.Size { w: end / c.scale, h: size.h }, sign.left)
+        v.image("middle", ui.Size { w: (whole - end * 2.0) / c.scale, h: size.h }, sign.middle)
+        v.image("right", ui.Size { w: end / c.scale, h: size.h }, sign.right)
     }
 }
 
@@ -259,8 +337,8 @@ fn draw_lamp(s: State, c: Screen, mut v: ui.View<Msg>) {
 /// too.
 fn draw_lamp_button(s: State, n: u64, room: f32, mut v: ui.View<Msg>) {
     let c = s.screens[n]
-    let (_, w, _) = lamp_spot(s, c)
     let t = grown(s, c)
+    let (_, w, _) = lamp_spot(s, c, t)
     v.row("prompt", ui.Box { w: .Fixed(room), h: .Fill, align: .Center, justify: .Center }) { mut v =>
         v.row("lamp", ui.Box { w: .Fixed(std.f32.min(room, w + scaled(s.prefs, 20))), h: .Fill, align: .Center, justify: .Center }) { mut v =>
             // They appear once the plate is almost as wide as they are.

@@ -141,6 +141,7 @@ shot request
 | `prefs.blood` | Preferences: limits, saving and the panel |
 | `blood.blood` | The blood that follows the mouse: how it moves, and drawing it as small squares |
 | `caption.blood` | The text about the window in use |
+| `tiles.blood` | Draws small shapes that change often as boxes, because sending a new picture to the screen takes longer than a frame should
 | `glass.blood` | The glass the bar is made of: its light, its rim and corners, its shadow, and the red of the blood |
 | `lamp.blood` | The lamp in the middle of the bar: its light, and how bright it is |
 | `prompt.blood` | The launcher: finding apps, recent sessions and the answer |
@@ -151,7 +152,7 @@ shot request
 | `day.blood` | The panel behind the clock: the calendar and the notifications |
 | `toast.blood` | New notifications on the lamp |
 | `win.blood` | Win32 calls and window filtering |
-| `native.c` | What Blood can't reach yet: right and middle clicks, COM (icons, app IDs, volume) and live previews |
+| `native.c` | What Blood can't reach yet: right and middle clicks, COM (icons, app IDs, volume), live previews, and sleeping until something happens |
 | `notes.c` | Reads and dismisses Windows' notifications, and keeps do not disturb on for the bar |
 | `guard.blood`, `guard.c` | Starts the bar again after a crash, and writes the log |
 | `opencode.c` | Runs the `opencode` command in the background, and opens sessions in the terminal |

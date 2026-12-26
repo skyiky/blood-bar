@@ -8,14 +8,20 @@ const BUSY_MS: i64 = 50
 /// How long the pointer rests on a button before its preview opens, and is away before it closes.
 const HOVER_TICKS: u64 = 7
 const AWAY_TICKS: u64 = 6
-const STATUS_MS: i64 = 2000
 const WIFI_MS: i64 = 1000
 const BLINK_EVERY_MS: i64 = 4600
 const BLINK_TICKS: u64 = 3
 /// How long the bar keeps up with the pointer after it stops.
 const LOOK_TICKS: u64 = 10
-/// The shortest time between two steps of the blood.
+/// The shortest time between two steps of what moves, and how long the first one is, in seconds.
 const FRAME_NS: u64 = 2000000
+const FIRST_S: f32 = 0.0166
+/// The most frames a display shows in this time, and how long to go without it if there were more.
+const PACE_MOST: u64 = 38
+const PACE_NS: u64 = 100000000
+const PACE_REST_NS: u64 = 2000000000
+/// Turns without anything going on before the bar sleeps in between. Highlights have faded by then.
+const CALM_TURNS: u64 = 15
 
 const VK_TAB: u32 = 0x09
 const KEY_A: u32 = 0x41
@@ -74,7 +80,7 @@ const KEY_N: u32 = 0x4E
 
 /// The app a window belongs to. It's asked for again a few times, because a Store app's window
 /// exists before its identity does.
-struct Known { hwnd: u64, id: str, exe: str, age: u64 = 0 }
+struct Known { hwnd: u64, id: str, exe: str, since_ns: u64, asked: u64 = 0 }
 
 struct State {
     /// The main one comes first, and there's always one.
@@ -139,7 +145,14 @@ struct State {
     /// Windows' animation setting. Without it, creatures still sleep and wake, but don't move.
     lively: bool = true
     since_scan: i64 = 0
-    since_status: i64 = 0
+    /// When `tick` ran last, and the turns since something went on.
+    ticked_ns: u64 = 0
+    calm: u64 = 0
+    pace: Pace = Pace {}
+    /// Something has to be drawn, so there's no time to sleep.
+    stale: bool = false
+    /// How many icons were looked up.
+    tickets: u64 = 0
     popup_hwnd: u64 = 0
 
     panel: Panel = .None
@@ -163,22 +176,40 @@ struct State {
     toasts: Toasts = Toasts {}
 }
 
+/// The frames since `from_ns`, to notice when the display doesn't hold them back. Until `rest_ns`, a timer does.
+@derive(Copy) struct Pace { from_ns: u64 = 0, last_ns: u64 = 0, frames: u64 = 0, rest_ns: u64 = 0 }
+
+/// Counts a frame. Returns whether the next one should come right away, and wait for the display. That doesn't
+/// happen while it's off or locked, when they would come as fast as they can.
+fn keeps_pace(mut p: Pace, now: u64) -> bool {
+    // Turns in between have nothing new to draw.
+    if now.saturating_sub(p.last_ns) >= FRAME_NS { p.last_ns = now; p.frames += 1 }
+    let passed = now.saturating_sub(p.from_ns)
+    if passed >= PACE_NS {
+        if p.frames * PACE_NS / PACE_MOST > passed { p.rest_ns = now + PACE_REST_NS }
+        p.from_ns = now
+        p.frames = 0
+    }
+    now >= p.rest_ns
+}
+
 fn busy(s: State) -> bool {
     !(s.popup is .None) || !(s.panel is .None) || s.hover is .Some(_) || s.volume_ticks > 0 || s.look_ticks > 0 || s.blink_ticks > 0 || s.ask.stage is .Starting | .Working || s.toasts.note.id != 0
 }
 
-fn tick(mut s: State) needs { Win, Native } {
-    let step = if busy(s) { BUSY_MS } else { IDLE_MS }
+fn step_ms(s: State) -> i64 { if busy(s) { BUSY_MS } else { IDLE_MS } }
+
+/// Looks at what Windows and the pointer are doing, `step` milliseconds after the last time.
+fn tick(mut s: State, step: i64) needs { Win, Native } {
     s.since_scan += step
-    s.since_status += step
     if s.volume_ticks > 0 { s.volume_ticks -= 1 }
     if s.prompt.need_in > 0 { s.prompt.need_in -= 1 }
     if s.since_scan >= IDLE_MS {
         s.since_scan = 0
         if s.ask.rest > 0 { s.ask.rest -= 1 }
+        s.lively = animations_on()
         scan(mut s)
     }
-    if s.since_status >= STATUS_MS { s.since_status = 0; Native.status(mut s.status); s.lively = animations_on() }
     let rev = Native.notes_rev()
     if rev != s.notes_rev { s.notes_rev = rev; if take_notes(mut s.day, notes_text()) { collect_toasts(mut s) } }
     if s.panel is .Day { s.day.seen = newest(s.day) }
@@ -187,6 +218,63 @@ fn tick(mut s: State) needs { Win, Native } {
     else if !(s.popup is .None) || s.hover is .Some(_) { watch_pointer(mut s) }
     let over = over_box(s) || (s.popup is .Note && s.toasts.near)
     watch_toast(mut s, step, over)
+}
+
+/// Runs `tick` when it's due, takes in news from Windows at once, and draws what changed because of it.
+fn beat(mut s: State, mut r: ui.app.Runner<Pane, Msg>) needs { Win, Native, ui.WindowHost } {
+    let news = Native.news()
+    let step = step_ms(s)
+    let step_ns = step.to_u64() * 1000000
+    let late = std.perf.now_ns().saturating_sub(s.ticked_ns)
+    let due = late >= step_ns
+    if !due && news == 0 { return }
+    let before = bar_text(s)
+    if news & NEWS_STATUS != 0 { Native.status(mut s.status) }
+    if news & NEWS_LOOKUP != 0 { take_names(mut s) }
+    if news & (NEWS_WINDOWS | NEWS_LOOKUP) != 0 { s.since_scan = 0; scan(mut s) }
+    if due {
+        // A little late, the next one is on time again.
+        s.ticked_ns += if late < step_ns * 2 { step_ns } else { late }
+        point_at(mut s)
+        tick(mut s, step)
+    }
+    if bar_text(s) != before { for n in 0..s.screens.len() { redraw(mut s, .Bar(n), mut r) } }
+    if !(s.popup is .None) { redraw(mut s, .Popup, mut r) }
+    // Nothing in the launcher comes from there.
+    if !(s.panel is .None | .Prompt) { redraw(mut s, .Panel, mut r) }
+}
+
+fn redraw(mut s: State, pane: Pane, mut r: ui.app.Runner<Pane, Msg>) { r.invalidate(pane); s.stale = true }
+
+/// Blood runs on a bar.
+fn flows(s: State) -> bool {
+    for c in s.screens { if c.blood.flowing { return true } }
+    false
+}
+
+/// Sleeps until something happens or the next tick is due, if nothing is open or moves. Blood alone would look
+/// sixty times a second.
+fn pause(mut s: State, mut r: ui.app.Runner<Pane, Msg>) needs { Native, ui.WindowHost } {
+    let calm = !s.gliding && !flows(s) && s.popup is .None && s.panel is .None && s.hover is .None && s.drag is .None
+    for c in s.screens { if c.hwnd == 0 || c.glass.image.is_none() { calm = false } }
+    s.calm = if calm { s.calm + 1 } else { 0 }
+    let stale = s.stale
+    s.stale = false
+    if stale || s.calm < CALM_TURNS || prepare(mut s, mut r) { return }
+    let due = s.ticked_ns + step_ms(s).to_u64() * 1000000
+    let now = std.perf.now_ns()
+    if now < due && Native.nap(((due - now) / 1000000 + 1).to_u32()) != 0 { s.calm = 0 }
+    r.wake_now()
+}
+
+/// Draws one of the pictures that will be needed once something moves. Returns whether there was one.
+fn prepare(mut s: State, mut r: ui.app.Runner<Pane, Msg>) -> bool needs { ui.WindowHost } {
+    for n in 0..s.screens.len() {
+        let did = false
+        let _ = r.with_window(.Bar(n)) { mut w => did = prepare_glass(mut s.screens[n], s.prefs, mut w) || prepare_lamp(mut s, n, mut w) }
+        if did { return true }
+    }
+    false
 }
 
 /// Moves `x` towards `to`. True if it wasn't there yet.
@@ -206,14 +294,14 @@ fn glide(mut s: State, now: u64) -> bool {
     if passed < FRAME_NS { return s.gliding }
     s.glide_ns = now
     // The first step after a rest is as short as the others.
-    let dt = if s.lively { std.f32.min(0.034, passed.to_f64().to_f32() / 1000000000.0) } else { 1.0 }
+    let dt = if !s.lively { 1.0 } else if !s.gliding { FIRST_S } else { std.f32.min(0.034, passed.to_f64().to_f32() / 1000000000.0) }
     let moved = toward(mut s.toasts.slide, note_to, dt / SLIDE_S)
     if glide_apps(mut s, dt) { moved = true }
     if grow_prompt(mut s, dt) { moved = true }
     if glow_lamps(mut s, now.to_f64() / 1000000000.0, dt) { moved = true }
     for n in 0..s.screens.len() {
         let to = ends_to(s.screens[n])
-        if toward(mut s.screens[n].shut, to, dt / SHUT_S) { moved = true }
+        if toward(mut s.screens[n].shut, to, if s.screens[n].hidden { 1.0 } else { dt / SHUT_S }) { moved = true }
     }
     if s.toasts.leaving && s.toasts.slide == 0.0 { s.toasts.note = Note { id: 0 }; s.toasts.leaving = false }
     s.gliding = moved
@@ -225,7 +313,7 @@ fn ends_to(c: Screen) -> f32 { if c.maxed { 1.0f32 } else { 0.0f32 } }
 
 fn update(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Win, Native, std.sys.Fs, std.sys.Env } {
     match msg {
-        .Tick => tick(mut s)
+        .Tick => {}
         // Windows also reports moves when only the picture under the pointer changed.
         .Stir => { let n = s.over; if over_bar(s.prefs, s.screens[n]) != s.screens[n].blood.from { s.screens[n].blood.flowing = true } }
         .Hover(i) => {
@@ -305,7 +393,7 @@ fn update(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Win, Native, s
         .StopAsk => stop(mut s.ask)
         .LastQuestion => if need_at(s.ask) is .Some(i) && s.ask.needs[i].at > 0 { s.ask.needs[i].at -= 1; s.ask.error = ""; s.focus_in = 1 }
         .LeaveTalk => { s.prompt.talking = false; clear_prompt(mut s); s.focus_in = 1 }
-        .SetVolume(n) => { s.status.volume = n.to_i32(); s.status.muted = if n == 0 { 1 } else { 0 }; Native.set_volume(n.to_i32()) }
+        .SetVolume(n) => { s.status.volume = n.to_i32(); s.status.muted = if n == 0 { 1 } else { 0 }; Native.volume(n.to_i32(), 0, 0) }
         .SetBright(n) => { s.quick.bright = n; let _ = Native.brightness(n.to_i32()) }
         .SetWifi(on) => { Native.wifi_radio(if on { 1 } else { 0 }); s.quick.wifi = if on { .Idle } else { .Off }; s.quick.nets = []; s.quick.open = ""; s.since_wifi = 0 }
         .PressNet(name) => press_net(mut s, name)
@@ -331,8 +419,8 @@ fn update(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Win, Native, s
         .DragCancel => s.drag = .None
         .Key(vk) => { hide(mut s); Native.win_key(vk) }
         .TrayClick(key, which) => click_tray(mut s, key, which)
-        .Volume(d) => { Native.volume(d, 0); Native.status(mut s.status); s.volume_ticks = 24 }
-        .Mute => { hide(mut s); Native.volume(0, 1); Native.status(mut s.status); s.volume_ticks = 24 }
+        .Volume(d) => { Native.volume(-1, d, 0); if s.status.volume >= 0 { s.status.volume = std.num.clamp(s.status.volume + d, 0, 100) }; s.volume_ticks = 24 }
+        .Mute => { hide(mut s); Native.volume(-1, 0, 1); s.status.muted = 1 - s.status.muted; s.volume_ticks = 24 }
         .Open(t) => {
             hide(mut s)
             Native.open(std.bytes.of_str(match t {
@@ -399,7 +487,6 @@ fn lay_windows(s: State, mut sh: ui.app.Shell<Pane, Msg>) {
             focus: .Activating, close: .Close, visible: s.panel_hwnd != 0
         } })
     }
-    sh.every("tick", std.time.millis(if busy(s) { BUSY_MS } else { IDLE_MS }), .Tick)
 }
 
 fn draw_pane(pane: Pane, s: State, mut v: ui.View<Msg>) {
@@ -468,43 +555,53 @@ fn join_windows(mut s: State, mut r: ui.app.Runner<Pane, Msg>) needs { Win, Nati
 /// Draws what changed on one bar. `all` says that something did.
 fn renew_bar(mut s: State, n: u64, all: bool, mut r: ui.app.Runner<Pane, Msg>) needs { Win, Native, std.sys.Fs, ui.WindowHost } {
     let changed = all
-    let icon_px = (icon_w(s.prefs) * s.screens[n].scale).to_u64()
-    while next_icon(mut s, n, icon_px) is .Some(got) {
-        let old = s.apps[got.0].looks[n].icon
-        let id = ui.ImageId.none()
-        let _ = r.with_window(.Bar(n)) { mut w => id = w.replace_image(old, got.1, icon_px, icon_px) }
-        s.apps[got.0].looks[n].icon = id
-        changed = true
-    }
+    ask_icons(mut s, n)
     let flowed = flow(mut s, n, r.now_ns())
     let _ = r.with_window(.Bar(n)) { mut w =>
         if refresh_pictures(mut s, n, mut w) { changed = true }
         if refresh_lamp(mut s, n, mut w) { changed = true }
         if refresh_glass(mut s.screens[n], s.prefs, mut w, flowed) { changed = true }
     }
-    if changed || flowed { r.invalidate(.Bar(n)) }
-    let shaded = false
-    let _ = r.with_window(.Shade(n)) { mut w => shaded = refresh_shade(mut s.screens[n], s.prefs, mut w) }
-    if shaded { r.invalidate(.Shade(n)) }
+    if changed || flowed { redraw(mut s, .Bar(n), mut r) }
+    if refresh_shade(mut s.screens[n], s.prefs) { redraw(mut s, .Shade(n), mut r) }
 }
+
+/// Uploads the icons that were looked up.
+fn take_icons(mut s: State, mut r: ui.app.Runner<Pane, Msg>) needs { Native, ui.WindowHost } {
+    loop {
+        let size = Native.icon_ready().to_u64()
+        if size == 0 { return }
+        let px = std.Vec.filled<u8>(size * size * 4, 0)
+        let got = Native.icon_take(mut px)
+        let .Some((i, n)) = asked_for(s, (if got < 0 { 0 - got } else { got }).to_u64()) else { continue }
+        grey(mut px)
+        let old = if is_drawn(s.screens[n].drawn, s.apps[i].looks[n].icon) { ui.ImageId.none() } else { s.apps[i].looks[n].icon }
+        let id = ui.ImageId.none()
+        let _ = r.with_window(.Bar(n)) { mut w => if got > 0 { id = w.replace_image(old, px, size, size) } else { w.release_image(old) } }
+        s.apps[i].looks[n].icon = id
+        redraw(mut s, .Bar(n), mut r)
+    }
+}
+
 /// Takes in what arrived from OpenCode and Windows, and draws what changed because of it.
 fn renew(mut s: State, mut r: ui.app.Runner<Pane, Msg>) needs { Win, Native, std.sys.Fs, std.sys.Env, ui.WindowHost } {
     load_launches(mut s)
     let all = follow_ask(mut s)
-    if all { r.invalidate(.Panel) }
-    if meet_need(mut s.prompt, s.ask) { r.invalidate(.Panel) }
+    if all { redraw(mut s, .Panel, mut r) }
+    if meet_need(mut s.prompt, s.ask) { redraw(mut s, .Panel, mut r) }
     keep_ask(mut s)
     if glide(mut s, r.now_ns()) {
         all = true
-        // Without a pause before the next frame, or half of them would be missed.
-        if !breathes(s) { r.wake_now() }
         // The lamp shines on it, and it needs its space before it's drawn larger.
-        if s.panel is .Prompt { place_panel(s); r.invalidate(.Panel) }
+        if s.panel is .Prompt { place_panel(s); redraw(mut s, .Panel, mut r) }
     }
+    take_icons(mut s, mut r)
     for n in 0..s.screens.len() {
         // The window of a new screen opens next turn.
         if r.is_open(.Bar(n)) && r.is_open(.Shade(n)) { renew_bar(mut s, n, all, mut r) }
     }
+    // With a pause before the next frame, half of them would be missed.
+    if (s.gliding || flows(s)) && keeps_pace(mut s.pace, r.now_ns()) { r.wake_now() }
     if s.popup is .None {
         // The tray list's pictures closed with it.
         if s.popup_hwnd != 0 { for i in 0..s.tray.len() { s.tray[i].icon = ui.ImageId.none(); s.tray[i].drawn = 0 } }
@@ -512,11 +609,11 @@ fn renew(mut s: State, mut r: ui.app.Runner<Pane, Msg>) needs { Win, Native, std
     } else if s.popup is .TrayList(_) && s.popup_hwnd != 0 {
         let drawn = false
         let _ = r.with_window(.Popup) { mut w => drawn = refresh_tray(mut s, mut w) }
-        if drawn { r.invalidate(.Popup) }
+        if drawn { redraw(mut s, .Popup, mut r) }
     }
     if s.panel is .None {
         // Its pictures closed with it.
-        if s.panel_hwnd != 0 { s.day.icons = []; s.prompt.light = ui.ImageId.none(); s.prompt.sides = Sides {}; for i in 0..s.prompt.apps.len() { s.prompt.apps[i].icon = ui.ImageId.none(); s.prompt.apps[i].face = .None } }
+        if s.panel_hwnd != 0 { s.day.icons = []; s.prompt.light = ui.ImageId.none(); s.prompt.sides = Sides {}; s.prompt.drawn = []; for i in 0..s.prompt.apps.len() { s.prompt.apps[i].icon = ui.ImageId.none(); s.prompt.apps[i].face = .None } }
         s.panel_hwnd = 0
         s.panel_up = false
     } else if s.panel_hwnd != 0 {
@@ -527,11 +624,12 @@ fn renew(mut s: State, mut r: ui.app.Runner<Pane, Msg>) needs { Win, Native, std
         if s.panel is .Prompt {
             let drawn = false
             let _ = r.with_window(.Panel) { mut w => drawn = refresh_launches(mut s, mut w); if refresh_light(mut s, mut w) { drawn = true }; if refresh_sides(mut s, mut w) { drawn = true } }
-            if drawn { r.invalidate(.Panel) }
+            // There may be more to upload.
+            if drawn { redraw(mut s, .Panel, mut r); r.wake_now() }
         } else if s.panel is .Day {
             let drawn = false
             let _ = r.with_window(.Panel) { mut w => drawn = refresh_notes(mut s, mut w) }
-            if drawn { r.invalidate(.Panel) }
+            if drawn { redraw(mut s, .Panel, mut r) }
         }
     }
 }
@@ -544,18 +642,20 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env } {
         let s = State {}
         load(mut s)
         scan(mut s)
-        Native.status(mut s.status)
+        Native.status_start()
         let r = ui.app.Runner.open<Pane, Msg>()
         defer r.close()
         r.font(GLYPHS, "Segoe Fluent Icons")
         let drawn_rev: u64 = 0
         while r.next(mut s, { s, mut sh => lay_windows(s, mut sh) }, { pane, s, mut v => draw_pane(pane, s, mut v) }, { mut s, move msg, mut cmds => point_at(mut s); update(mut s, msg, mut cmds) }) {
+            beat(mut s, mut r)
             join_windows(mut s, mut r)
             renew(mut s, mut r)
             if drawn_rev != s.popup_rev && (s.popup is .None || s.popup_hwnd != 0) {
                 drawn_rev = s.popup_rev
                 place_thumbs(s)
             }
+            pause(mut s, mut r)
         }
         Native.thumbs_clear()
         for c in s.screens { if c.hwnd != 0 { release_edge(c.hwnd) } }

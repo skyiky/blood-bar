@@ -27,18 +27,57 @@ fn face_of(s: State, n: u64, i: u64) -> Face {
     Face { mood: if on && s.blink_ticks > 0 { .Blink } else { .Awake }, active: on, grey, x, y }
 }
 
-/// Uploads the pictures of the apps found. Returns whether any changed.
+/// A creature's picture. It's kept, because the creature will look like that again.
+@derive(Copy) struct Drawn { creature: Creature, face: Face, size: u64, image: ui.ImageId }
+
+/// How many are kept for a bar. A window can have 256 pictures.
+const DRAWN_MOST: u64 = 120
+
+fn drawn_of(all: Vec<Drawn>, creature: Creature, face: Face, size: u64) -> Option<ui.ImageId> {
+    for d in all { if d.creature == creature && d.face == face && d.size == size { return .Some(d.image) } }
+    .None
+}
+
+fn is_drawn(all: Vec<Drawn>, image: ui.ImageId) -> bool {
+    for d in all { if d.image == image { return true } }
+    false
+}
+
+/// A creature's picture, which is only drawn and uploaded the first time.
+fn picture_of(mut all: Vec<Drawn>, creature: Creature, face: Face, size: u64, mut w: ui.Window) -> ui.ImageId needs { ui.WindowHost } {
+    if drawn_of(all, creature, face, size) is .Some(image) { return image }
+    let image = w.replace_image(ui.ImageId.none(), draw_creature(creature, face, size), size, size)
+    if !image.is_none() { all.push(Drawn { creature, face, size, image }) }
+    image
+}
+
+/// Frees a bar's oldest pictures of creatures that aren't on it now, while there are too many.
+fn trim_drawn(mut s: State, n: u64, mut w: ui.Window) needs { ui.WindowHost } {
+    let i: u64 = 0
+    while s.screens[n].drawn.len() > DRAWN_MOST && i < s.screens[n].drawn.len() {
+        let image = s.screens[n].drawn[i].image
+        let used = false
+        for a in s.apps { if a.looks[n].icon == image { used = true } }
+        if used { i += 1 } else { w.release_image(image); s.screens[n].drawn.retain { d => d.image != image } }
+    }
+}
+
+/// Uploads the pictures of the apps found, a few at a time so that no frame is late. Returns whether any changed.
 fn refresh_launches(mut s: State, mut w: ui.Window) -> bool needs { Native, ui.WindowHost } {
     let size = launch_px(s)
     let chosen = chosen_app(s.prompt)
     let changed = false
+    let fresh: u64 = 0
     for k in 0..s.prompt.hits.len() {
+        if fresh == LAUNCH_ICONS_AT_ONCE { break }
         let .App(i) = s.prompt.hits[k] else { continue }
         if s.prefs.creatures && creature_of(s.prompt.apps[i].id, s.prompt.apps[i].exe) is .Some(c) {
             let want = Face { mood: if chosen is .Some(a) && a == i { .Awake } else { .Asleep }, grey: !s.prefs.color }
             if s.prompt.apps[i].face is .Some(f) && f == want { continue }
             s.prompt.apps[i].face = .Some(want)
-            s.prompt.apps[i].icon = w.replace_image(s.prompt.apps[i].icon, draw_creature(c, want, size), size, size)
+            let before = s.prompt.drawn.len()
+            s.prompt.apps[i].icon = picture_of(mut s.prompt.drawn, c, want, size, mut w)
+            if s.prompt.drawn.len() > before { fresh += 1 }
             changed = true
         } else if s.prompt.apps[i].icon.is_none() {
             let px = std.Vec.filled<u8>(size * size * 4, 0)
@@ -46,36 +85,39 @@ fn refresh_launches(mut s: State, mut w: ui.Window) -> bool needs { Native, ui.W
             grey(mut px)
             s.prompt.apps[i].icon = w.replace_image(ui.ImageId.none(), px, size, size)
             changed = true
+            fresh += 1
         }
     }
     changed
 }
+
 /// The size of app icons in the panels in pixels, and the largest on any screen.
 fn launch_px(s: State) -> u64 { (LAUNCH_ICON * s.screens[s.at].scale).to_u64() }
 fn most_px(s: State) -> u64 { let most: u64 = 0; for c in s.screens { most = std.num.max(most, (LAUNCH_ICON * c.scale).to_u64()) }; most }
 
-/// The next app that still needs an icon on a screen, as greyscale pixels. Apps with a creature don't, unless
-/// there's a custom icon for them.
-fn next_icon(mut s: State, n: u64, size: u64) -> Option<(u64, Vec<u8>)> needs { Native, std.sys.Fs } {
+/// Looks up the icons that apps still need on a screen. Those with a creature don't, unless there's a custom
+/// icon for them.
+fn ask_icons(mut s: State, n: u64) needs { Native, std.sys.Fs } {
     for i in 0..s.apps.len() {
         if s.apps[i].looks[n].icon_tried || s.apps[i].name.is_empty() { continue }
         s.apps[i].looks[n].icon_tried = true
         let path = "${s.dir}\\icons\\${s.apps[i].name}.png"
         s.apps[i].looks[n].face = .None
         s.apps[i].creature = if !s.prefs.creatures || (std.sys.Fs.exists(path) ?? false) { .None } else { creature_of(s.apps[i].id, s.apps[i].exe) }
+        s.tickets += 1
+        s.apps[i].looks[n].ticket = s.tickets
         if s.apps[i].creature is .Some(_) { continue }
-        let px = std.Vec.filled<u8>(size * size * 4, 0)
-        let file = std.bytes.of_str(path)
         let hwnd: u64 = if s.apps[i].tasks.is_empty() { 0 } else { s.apps[i].tasks[0].hwnd }
-        let ok = Native.icon(file, std.bytes.of_str(s.apps[i].id), std.bytes.of_str(s.apps[i].exe), hwnd, size.to_u32(), mut px)
-        if ok == 0 {
-            s.unused.push((n, s.apps[i].looks[n].icon))
-            s.apps[i].looks[n].icon = ui.ImageId.none()
-            continue
-        }
-        grey(mut px)
-        return .Some((i, move px))
+        Native.icon_ask(s.tickets, std.bytes.of_str(path), std.bytes.of_str(s.apps[i].id), std.bytes.of_str(s.apps[i].exe), hwnd, icon_px(s, n).to_u32())
     }
+}
+
+/// The size of the bar's icons on a screen, in pixels.
+fn icon_px(s: State, n: u64) -> u64 { (icon_w(s.prefs) * s.screens[n].scale).to_u64() }
+
+/// The app and screen a lookup was for, unless it's outdated.
+fn asked_for(s: State, ticket: u64) -> Option<(u64, u64)> {
+    for i in 0..s.apps.len() { for n in 0..s.apps[i].looks.len() { if s.apps[i].looks[n].ticket == ticket { return .Some((i, n)) } } }
     .None
 }
 
@@ -114,15 +156,18 @@ fn refresh_tray(mut s: State, mut w: ui.Window) -> bool needs { Native, ui.Windo
 /// Uploads a screen's changed creatures and badges, and frees its pictures that are no longer drawn.
 fn refresh_pictures(mut s: State, n: u64, mut w: ui.Window) -> bool needs { Native, ui.WindowHost } {
     let changed = false
-    let large = (icon_w(s.prefs) * s.screens[n].scale).to_u64()
+    let large = icon_px(s, n)
     for i in 0..s.apps.len() {
         let .Some(c) = s.apps[i].creature else { continue }
         let want = face_of(s, n, i)
         if s.apps[i].looks[n].face is .Some(f) && f == want { continue }
         s.apps[i].looks[n].face = .Some(want)
-        s.apps[i].looks[n].icon = w.replace_image(s.apps[i].looks[n].icon, draw_creature(c, want, large), large, large)
+        let old = s.apps[i].looks[n].icon
+        s.apps[i].looks[n].icon = picture_of(mut s.screens[n].drawn, c, want, large, mut w)
+        if !is_drawn(s.screens[n].drawn, old) { w.release_image(old) }
         changed = true
     }
+    trim_drawn(mut s, n, mut w)
     let small = (badge_w(s.prefs) * s.screens[n].scale).to_u64()
     for i in 0..s.apps.len() {
         if s.apps[i].looks[n].badge_drawn == s.apps[i].badge_rev { continue }
@@ -137,7 +182,7 @@ fn refresh_pictures(mut s: State, n: u64, mut w: ui.Window) -> bool needs { Nati
         grey(mut px)
         s.apps[i].looks[n].badge = w.replace_image(s.apps[i].looks[n].badge, px, small, small)
     }
-    for u in s.unused { if u.0 == n { w.release_image(u.1) } }
+    for u in s.unused { if u.0 == n && !is_drawn(s.screens[n].drawn, u.1) { w.release_image(u.1) } }
     s.unused.retain { u => u.0 != n }
     changed
 }

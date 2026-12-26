@@ -7,7 +7,9 @@ struct App {
     /// The ID Windows groups taskbar buttons by, or the program's path if it has none.
     id: str
     exe: str
+    /// Empty until Windows has found it.
     name: str
+    asked: bool = false
     pinned: bool = false
     /// The app asked for attention while it was in the background.
     flash: bool = false

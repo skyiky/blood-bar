@@ -267,10 +267,6 @@ fn surface_of(b: Blood, basin: Basin, first: i64, cols: u64, rows: u64) -> Vec<f
 /// Draws over the whole bar, whose ends are cut like `cut`.
 fn draw_blood(b: Blood, basin: Basin, cut: Cut, mut v: ui.View<Msg>) {
     let c = basin.cell
-    v.canvas("pace", ui.Size { w: 1.0, h: 1.0 }) { mut c, _ =>
-        // A stroke that changes with time keeps frames coming at the display's own pace.
-        c.line(ui.canvas.Pt.new(0.0, 0.5), ui.canvas.Pt.new(1.0, 0.5), ui.canvas.StrokeStyle { ink: ui.Color.from_rgb(0x0a0a0a, 0.02), drift: .Breathe { period_ns: 1000000000, low: 0.5 } })
-    }
     v.col("blood", ui.Box { w: .Fixed(basin.w), h: .Fill }) { mut v =>
         if b.beads.is_empty() { return }
         let lo = basin.w
@@ -334,7 +330,7 @@ fn flow(mut s: State, n: u64, now: u64) -> bool needs { Win } {
     let passed = now.saturating_sub(s.screens[n].blood.last_ns)
     if passed < FRAME_NS { return false }
     s.screens[n].blood.last_ns = now
-    let dt = std.f32.min(0.034, passed.to_f64().to_f32() / 1000000000.0)
+    let dt = if passed > 200000000 { FIRST_S } else { std.f32.min(0.034, passed.to_f64().to_f32() / 1000000000.0) }
     let at = over_bar(s.prefs, s.screens[n])
     let basin = basin_of(s.prefs, s.screens[n])
     bleed(mut s.screens[n].blood, at, basin, dt)

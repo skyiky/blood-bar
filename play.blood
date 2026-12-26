@@ -129,9 +129,9 @@ fn run_script() -> u8 needs { Win, Native, std.sys.Fs, std.sys.Env, std.sys.Stdi
     r.font(GLYPHS, "Segoe Fluent Icons")
     let (at, rest, waited): (u64, u64, u64) = (0, 6, 0)
     let ticks: u64 = 0
-    while r.next(mut s, { s, mut sh => lay_windows(s, mut sh) }, { pane, s, mut v => draw_pane(pane, s, mut v) }, { mut s, move msg, mut cmds =>
+    while r.next(mut s, { s, mut sh => lay_windows(s, mut sh); sh.every("tick", std.time.millis(step_ms(s)), .Tick) }, { pane, s, mut v => draw_pane(pane, s, mut v) }, { mut s, move msg, mut cmds =>
         // Without looking at Windows, whose apps and pointer have nothing to do with this.
-        if msg is .Tick { s.pulse += 1; watch_toast(mut s, if busy(s) { BUSY_MS } else { IDLE_MS }, false) } else { update(mut s, msg, mut cmds) }
+        if msg is .Tick { s.pulse += 1; watch_toast(mut s, step_ms(s), false) } else { update(mut s, msg, mut cmds) }
     }) {
         // Anything but 0 says that it's open. `renew` notices when it closed.
         if !(s.panel is .None) { s.panel_hwnd = 1 }

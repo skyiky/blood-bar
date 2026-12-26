@@ -519,16 +519,17 @@ fn red_at(px: Vec<u8>, wide: u64, x: u64, y: u64) -> u8 { px[(y * wide + x) * 4]
 test "the launcher's rim is the bar's, and runs out towards the bottom" {
     let (h, scale, p) = (300u64, 1.5f32, 1.5f32)
     let w = sides_w(scale, p)
-    let ((side, right), top) = (draw_sides(w, h, scale, p), draw_top(TOP_W, 34, scale, p))
+    let (side, top) = (draw_side(w, h, scale, p), draw_top(TOP_W, 34, scale, p))
     // It's as bright in the middle of the top as below the bar.
     let bar = Glass { w: 1920, h: 68, cut: cut_of(68.0, 36.0, 30.0), px: std.Vec.filled<u8>(1920 * 68 * 4, 0) }
-    polish(mut bar, [], 2.0, p, 960, 961, 0)
+    polish(mut bar, [], 2.0, p, 960, 961)
     for y in 0..6u64 { assert std.f32.abs(top[(y * TOP_W + TOP_W / 2) * 4].to_f32() - bar.px[((67 - y) * 1920 + 960) * 4].to_f32()) <= 5.0 }
     // No step where the pictures meet.
     for y in 0..34u64 { assert std.f32.abs(red_at(side, w, w - 1, y).to_f32() - top[y * TOP_W * 4].to_f32()) <= 1.0 }
     // Down the side it gets darker, and only the thin line is left.
     assert red_at(side, w, 1, 80) > red_at(side, w, 1, 200) && red_at(side, w, 1, 200) > red_at(side, w, 1, 270) && red_at(side, w, 1, 80) > 46 && red_at(side, w, 1, 270) < 45
-    for y in 0..h { assert right[(y * w + w - 2) * 4] == red_at(side, w, 1, y) }
+    // It's few enough boxes, also for the longest answer.
+    assert tiles_of(draw_side(w, 900, scale, p), w, 0, w).len() < 900
 }
 
 test "the launcher is only as wide as what's typed" {
@@ -574,7 +575,7 @@ test "the lamp has even space above and below, and the launcher floats below the
         let h: i64 = MIN_HEIGHT
         while h <= MAX_HEIGHT {
             let s = State { screens: [Screen { width: 1920.0, scale }], prefs: Prefs { height: h }, panel: .Prompt }
-            let shape = shape_of(s, s.screens[0])
+            let shape = shape_of(s, s.screens[0], 0.0)
             assert shape.w > shape.h * 8 && shape.h >= 6 && lamp_top(shape) * 2 + shape.h == shape.bar
             let (x, y, w, tall) = panel_frame(s)
             assert y > whole_h(s.prefs, s.screens[0]) && tall >= prompt_now(s).1 && x * 2.0 + w == 1920.0
@@ -591,7 +592,7 @@ fn lamp_at(px: Vec<u8>, wide: u64, x: u64, y: u64) -> (u8, u8) { (px[(y * wide +
 test "light spills around the lamp, but there's no line around it" {
     let shape = Shape { w: 252, h: 18, bar: 66, whole: 71 }
     let wide = lamp_span(shape, 1.5)
-    let (dim, lit) = (shine(dim_beam(), shape, wide, 1.5), shine(lit_beam(), shape, wide, 1.5))
+    let (dim, lit) = (shine(dim_beam(), shape, wide, 1.5, 0.0), shine(lit_beam(), shape, wide, 1.5, 0.0))
     let (middle, top) = (wide / 2, lamp_top(shape))
     assert lamp_at(lit, wide, middle, top + 9).0 > 240 && lamp_at(lit, wide, middle, top + 9).1 > 240
     // The glass shows through while it's dim.
@@ -1006,7 +1007,7 @@ test "an answer isn't ready while a helper still works" {
 
 fn plain_glass() -> Glass {
     let g = Glass { w: 1920, h: 45, cut: cut_of(45.0, 24.0, 20.0), px: std.Vec.filled<u8>(1920 * 45 * 4, 0) }
-    polish(mut g, [], 1.5, 1.0, 0, 1920, 0)
+    polish(mut g, [], 1.5, 1.0, 0, 1920)
     g
 }
 
@@ -1042,13 +1043,56 @@ test "blood reddens only the glass around it, and the glass ends up as it was" {
     let b = Blood {}
     splash(mut b, (300.0, 20.0), 1.0)
     for _ in 0..60 { bleed(mut b, .None, sample_basin(), 1.0 / 120.0) }
-    let (from, to) = reddened(b.soaked, 1.5, 1920)
-    assert from > 0 && from < 300 && to > 300 && to < 900
-    polish(mut g, b.soaked, 1.5, 1.0, 0, 1920, 23)
+    let (from, to) = reddened(b.soaked)
+    assert from > 0 && from < 200 && to > 200 && to < 600
+    polish(mut g, b.soaked, 1.5, 1.0, 0, 1920)
     assert g.px != clean
-    for x in 0..1920u64 { if x < from || x >= to { assert shade(g, x, 44) == clean[(44 * 1920 + x) * 4] } }
-    polish(mut g, [], 1.5, 1.0, from, to, 23)
+    for x in 0..1920u64 { if x * 2 / 3 < from || x * 2 / 3 >= to { assert shade(g, x, 44) == clean[(44 * 1920 + x) * 4] } }
+    polish(mut g, [], 1.5, 1.0, 0, 1920)
     assert g.px == clean
+}
+
+/// What Windows makes of color `over` that covers this much of color `under`.
+fn mixed_light(under: u8, over: u8, cover: f32) -> f32 {
+    let light = mix(std.f32.pow(under.to_f32() / 255.0, 2.2), std.f32.pow(over.to_f32() / 255.0, 2.2), cover)
+    std.f32.pow(light, 1.0 / 2.2) * 255.0
+}
+
+test "red glass over the clean one looks like glass with blood behind it" {
+    let clean = plain_glass()
+    for i in 0..5u64 {
+        let wet = i.to_f32() / 4.0
+        let g = plain_glass()
+        polish(mut g, std.Vec.filled<f32>(1280, wet / 1.32), 1.5, 1.0, 0, 1920)
+        for x in [300u64, 700, 960] {
+            let h = stain_h(45, 1.0)
+            let over = stain(h, 1.0, 0.66 + 0.34 * stain_kind(x.to_f32() / 1920.0).to_f32() / (STAINS - 1).to_f32())
+            for y in 0..h {
+                let made = mixed_light(shade(clean, x, 45 - h + y), over[y * 4], stain_step(wet_at([wet / 1.32], 0.0)).to_f32() / STAIN_STEPS)
+                assert std.f32.abs(made - shade(g, x, 45 - h + y).to_f32()) <= if i == 0 || i == 4 { 4.0 } else { 16.0 }
+            }
+        }
+    }
+}
+
+test "boxes cover the same pixels as the picture they're made from" {
+    let g = plain_glass()
+    let tiles = tiles_of(g.px, 1920, 0, 60)
+    let made = std.Vec.filled<u8>(1920 * 45 * 4, 0)
+    for t in tiles {
+        for y in t.y..t.y + t.h { for x in t.x..t.x + t.w {
+            let at = (y * 1920 + x) * 4
+            assert made[at + 3] == 0
+            for k in 0..4u32 { made[at + ((k + 3) % 4).to_u64()] = ((t.ink >> (24 - k * 8)) & 255).to_u8() }
+        } }
+    }
+    for y in 0..45u64 { for x in 0..60u64 {
+        let at = (y * 1920 + x) * 4
+        assert made[at + 3] == g.px[at + 3] && (made[at + 3] == 0 || ink_at(made, at) == ink_at(g.px, at))
+    } }
+    // Few enough for both ends, along with the blood.
+    assert tiles.len() < 700
+    for t in mirrored(tiles, 1920) { assert t.x >= 1860 }
 }
 
 test "above a maximized window it's black all the way, and otherwise only the shadow" {
@@ -1179,7 +1223,7 @@ test "closing the ends moves them straight into the corners, and opening them pu
 
 test "closed, the bar is solid into the corners, with the same rim everywhere" {
     let g = Glass { w: 1920, h: 45, cut: cut_of(45.0, 0.0, 0.0), px: std.Vec.filled<u8>(1920 * 45 * 4, 0) }
-    polish(mut g, [], 1.5, 1.0, 0, 1920, 0)
+    polish(mut g, [], 1.5, 1.0, 0, 1920)
     for x in 0..1920u64 {
         for y in 0..45u64 { assert alpha_at(g, x, y) == 255 }
         assert shade(g, x, 0) <= 11 && shade(g, x, 43) > 60
@@ -1538,4 +1582,19 @@ test "the log says how the bar ended" {
 
 test "the log lists the screens" {
     assert screens_text(three_screens().screens) == "2880x1800 at 150%, 1920x1080 at 100%, 2560x1440 at 125%"
+}
+
+test "frames wait for the display, or for a timer when it's off" {
+    let (p, now): (Pace, u64) = (Pace {}, 1000000000)
+    // At 60 and 240 a second.
+    for _ in 0..600u64 { now += 16666667; assert keeps_pace(mut p, now) }
+    for _ in 0..600u64 { now += 4166667; assert keeps_pace(mut p, now) }
+    // Turns without a frame don't count.
+    for _ in 0..600u64 { now += 4000; assert keeps_pace(mut p, now) }
+    let fast: u64 = 0
+    for _ in 0..200u64 { now += 2100000; if keeps_pace(mut p, now) { fast += 1 } }
+    assert fast < 100
+    // It tries again later.
+    now += PACE_REST_NS
+    assert keeps_pace(mut p, now)
 }

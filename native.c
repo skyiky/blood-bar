@@ -31,6 +31,10 @@
 #define KIND_BAR 1u
 #define KIND_PANEL 2u
 #define WM_PROMPT (WM_APP + 0x3b1)
+#define WM_NEWS (WM_APP + 0x3b2)
+#define NEWS_WINDOWS 1
+#define NEWS_STATUS 2
+#define NEWS_LOOKUP 4
 #define MAX_THUMBS 16
 #define MAX_SCREENS 8
 
@@ -55,6 +59,16 @@ static uint32_t g_flags;
 static uint64_t g_flash[32];
 static uint32_t g_flash_n;
 static HWND g_bars[MAX_SCREENS]; // the first one is on the main screen
+static uint32_t g_heard;         // messages for the bar's windows, apart from news
+static volatile LONG g_news;     // NEWS_ bits
+
+// From any thread: there's something for the app loop to look at, which wakes it if it sleeps.
+static void tell(LONG news) {
+    InterlockedOr(&g_news, news);
+    if (g_bars[0]) PostMessageW(g_bars[0], WM_NEWS, 0, 0);
+}
+
+uint32_t bar_news(void) { return (uint32_t)InterlockedExchange(&g_news, 0); }
 
 // From the keyboard thread: the Windows key was pressed.
 void ask_for_prompt(void) { if (g_bars[0]) PostMessageW(g_bars[0], WM_PROMPT, 0, 0); }
@@ -67,7 +81,9 @@ static void post_pointer(HWND h, uint64_t host, uint32_t kind, uint32_t button, 
 // Blood's Windows host reports only the left button and never reports the pointer leaving, although
 // its event format has both. This adds them. `kind` is one of the KIND_ values.
 static LRESULT CALLBACK bar_proc(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR kind, DWORD_PTR host) {
+    if (m != g_shell_hook && m != WM_NEWS) g_heard++;
     switch (m) {
+        case WM_NEWS: return 0;
         // Panels are typed in, so they do take the focus.
         case WM_MOUSEACTIVATE: if (kind == KIND_PANEL) break; return MA_NOACTIVATE;
         // The event only wakes the app loop, which then reads the flag.
@@ -93,6 +109,8 @@ static LRESULT CALLBACK bar_proc(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR ki
     if (m == g_taskbar_created && m) g_flags |= FLAG_REDOCK;
     if (m == g_shell_hook && m) {
         if (w == HSHELL_FLASH && g_flash_n < 32) g_flash[g_flash_n++] = (uint64_t)l;
+        // Titles can change many times a second, so they wait for the next scan.
+        if (w != HSHELL_REDRAW) InterlockedOr(&g_news, NEWS_WINDOWS);
         return 0;
     }
     return DefSubclassProc(h, m, w, l);
@@ -102,6 +120,8 @@ static LRESULT CALLBACK bar_proc(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR ki
 void bar_init(void) {
     CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    // It rarely has much to do, but shouldn't stutter while other programs keep the processor busy.
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
 }
 
 uint32_t bar_attach(uint64_t hwnd, uint64_t host, uint32_t kind) {
@@ -121,6 +141,15 @@ uint32_t bar_attach(uint64_t hwnd, uint64_t host, uint32_t kind) {
 uint32_t bar_take_flags(void) { uint32_t f = g_flags; g_flags = 0; return f; }
 
 uint64_t bar_take_flash(void) { return g_flash_n ? g_flash[--g_flash_n] : 0; }
+
+// Sleeps until a message arrives or the time is up. Returns 1 without sleeping if the windows got messages
+// since the last call, because the app loop may not have seen them yet.
+uint32_t bar_nap(uint32_t ms) {
+    static uint32_t last;
+    if (g_heard != last) { last = g_heard; return 1; }
+    MsgWaitForMultipleObjectsEx(0, NULL, ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+    return 0;
+}
 
 // Bit 0: over a bar. Bit 1: over the popup. Bit 2: a button is down elsewhere. Bit 3: Esc.
 uint32_t bar_pointer(uint64_t popup) {
@@ -403,6 +432,7 @@ static Pixels window_pixels(HWND h) {
     if (!icon) icon = GetClassLongPtrW(h, GCLP_HICON);
     return icon_pixels((HICON)icon);
 }
+
 static Pixels file_pixels(const wchar_t *path) {
     Pixels p = {0};
     IWICImagingFactory *f = NULL;
@@ -460,9 +490,8 @@ void fit(Pixels p, int size, uint8_t *out) {
 }
 
 // Tries the custom file, then the app's own icon, then its program file, then the window.
-uint32_t bar_icon(const uint8_t *file, size_t file_n, const uint8_t *id, size_t id_n, const uint8_t *exe, size_t exe_n,
-                  uint64_t hwnd, uint32_t size, uint8_t *out, size_t cap) {
-    if (cap < (size_t)size * size * 4) return 0;
+static bool find_icon(const uint8_t *file, size_t file_n, const uint8_t *id, size_t id_n, const uint8_t *exe, size_t exe_n,
+                      uint64_t hwnd, uint32_t size, uint8_t *out) {
     wchar_t w[TEXT_CAP];
     wide(file, file_n, w);
     Pixels p = {0};
@@ -472,54 +501,154 @@ uint32_t bar_icon(const uint8_t *file, size_t file_n, const uint8_t *id, size_t 
         if (item) { p = item_pixels(item); IShellItem_Release(item); }
     }
     if (!p.px && hwnd) p = window_pixels((HWND)hwnd);
-    if (!p.px) return 0;
+    if (!p.px) return false;
     fit(p, (int)size, out);
     free(p.px);
-    return 1;
+    return true;
+}
+
+// ---------------------------------------------------------------- lookups
+
+#define PART_CAP 3072
+
+typedef struct { size_t n; uint8_t at[PART_CAP]; } Part;
+
+// An app's name or icon. Windows can take a tenth of a second to find one, so each has its own thread.
+typedef struct Lookup {
+    struct Lookup *next;
+    uint64_t ticket, hwnd; // without a ticket it's for a name
+    uint32_t size;
+    bool ok;
+    Part id, exe, file;
+    size_t n;
+    uint8_t out[]; // the name after the ID and a tab, or the icon
+} Lookup;
+
+static SRWLOCK g_found_lock = SRWLOCK_INIT; // guards the next one
+static Lookup *g_found;
+
+static void put_part(Part *p, const uint8_t *s, size_t n) { if (n <= PART_CAP) memcpy(p->at, s, p->n = n); }
+
+static DWORD WINAPI lookup_thread(void *arg) {
+    Lookup *l = arg;
+    CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    if (l->ticket) {
+        l->ok = find_icon(l->file.at, l->file.n, l->id.at, l->id.n, l->exe.at, l->exe.n, l->hwnd, l->size, l->out);
+    } else {
+        memcpy(l->out, l->id.at, l->id.n);
+        l->out[l->id.n] = '\t';
+        l->n = l->id.n + 1 + bar_app_name(l->id.at, l->id.n, l->exe.at, l->exe.n, l->out + l->id.n + 1, PART_CAP);
+    }
+    CoUninitialize();
+    AcquireSRWLockExclusive(&g_found_lock);
+    l->next = g_found;
+    g_found = l;
+    ReleaseSRWLockExclusive(&g_found_lock);
+    tell(NEWS_LOOKUP);
+    return 0;
+}
+
+static void look_up(Lookup *l) {
+    HANDLE t = l ? CreateThread(NULL, 0, lookup_thread, l, 0, NULL) : NULL;
+    if (t) CloseHandle(t); else free(l);
+}
+
+// Takes one that's done off the list. The caller frees it.
+static Lookup *take_found(bool icon) {
+    AcquireSRWLockExclusive(&g_found_lock);
+    Lookup **at = &g_found;
+    while (*at && ((*at)->ticket != 0) != icon) at = &(*at)->next;
+    Lookup *l = *at;
+    if (l) *at = l->next;
+    ReleaseSRWLockExclusive(&g_found_lock);
+    return l;
+}
+
+void bar_name_ask(const uint8_t *id, size_t id_n, const uint8_t *exe, size_t exe_n) {
+    Lookup *l = calloc(1, sizeof *l + PART_CAP * 2 + 1);
+    if (l) { put_part(&l->id, id, id_n); put_part(&l->exe, exe, exe_n); }
+    look_up(l);
+}
+
+// One "id<TAB>name" that was found, or nothing.
+uint64_t bar_name_take(uint8_t *out, size_t cap) {
+    Lookup *l = take_found(false);
+    uint64_t n = l && l->n <= cap ? l->n : 0;
+    if (n) memcpy(out, l->out, n);
+    free(l);
+    return n;
+}
+
+void bar_icon_ask(uint64_t ticket, const uint8_t *file, size_t file_n, const uint8_t *id, size_t id_n, const uint8_t *exe, size_t exe_n,
+                  uint64_t hwnd, uint32_t size) {
+    if (!size) return;
+    Lookup *l = calloc(1, sizeof *l + (size_t)size * size * 4);
+    if (l) {
+        l->ticket = ticket;
+        l->hwnd = hwnd;
+        l->size = size;
+        put_part(&l->file, file, file_n);
+        put_part(&l->id, id, id_n);
+        put_part(&l->exe, exe, exe_n);
+    }
+    look_up(l);
+}
+
+// The size of the next icon that was looked up, or 0.
+uint32_t bar_icon_ready(void) {
+    AcquireSRWLockShared(&g_found_lock);
+    const Lookup *l = g_found;
+    while (l && !l->ticket) l = l->next;
+    uint32_t r = l ? l->size : 0;
+    ReleaseSRWLockShared(&g_found_lock);
+    return r;
+}
+
+// Its ticket, which is negative if there was none to find.
+int64_t bar_icon_take(uint8_t *out, size_t cap) {
+    Lookup *l = take_found(true);
+    if (!l) return 0;
+    size_t n = (size_t)l->size * l->size * 4;
+    int64_t r = l->ok && n <= cap ? (int64_t)l->ticket : -(int64_t)l->ticket;
+    if (r > 0) memcpy(out, l->out, n);
+    free(l);
+    return r;
 }
 
 // ---------------------------------------------------------------- actions
 
-typedef struct { bool admin; wchar_t target[TEXT_CAP + 32]; } Launch;
+typedef struct { bool admin; size_t id_n; uint8_t id[TEXT_CAP * 3]; wchar_t target[TEXT_CAP]; } Launch;
 
 static DWORD WINAPI launch_thread(void *arg) {
     Launch *l = arg;
     CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
-    ShellExecuteW(NULL, l->admin ? L"runas" : NULL, l->target, NULL, NULL, SW_SHOWNORMAL);
+    wchar_t w[TEXT_CAP], path[TEXT_CAP + 32] = L"shell:AppsFolder\\";
+    IShellItem *item = app_item(l->id, l->id_n);
+    if (item) {
+        IShellItem_Release(item);
+        wide(l->id, l->id_n, w);
+        wcscat_s(path, TEXT_CAP + 32, w);
+    }
+    const wchar_t *target = item ? path : l->target;
+    if (target[0]) ShellExecuteW(NULL, l->admin ? L"runas" : NULL, target, NULL, NULL, SW_SHOWNORMAL);
     CoUninitialize();
     free(l);
     return 0;
 }
 
-// Runs on its own thread, because an elevation prompt would freeze the bar.
-static void launch(const wchar_t *prefix, const wchar_t *target, bool admin) {
+// Runs on its own thread, because an elevation prompt would freeze the bar. `exe` is for an app Windows
+// doesn't list.
+void bar_launch(const uint8_t *id, size_t id_n, const uint8_t *exe, size_t exe_n, uint32_t admin) {
     Launch *l = calloc(1, sizeof *l);
     if (!l) return;
     l->admin = admin;
-    wcscpy_s(l->target, TEXT_CAP + 32, prefix);
-    wcscat_s(l->target, TEXT_CAP + 32, target);
+    if (id_n <= sizeof l->id) memcpy(l->id, id, l->id_n = id_n);
+    wide(exe, exe_n, l->target);
     HANDLE t = CreateThread(NULL, 0, launch_thread, l, 0, NULL);
     if (t) CloseHandle(t); else free(l);
 }
 
-void bar_launch(const uint8_t *id, size_t id_n, const uint8_t *exe, size_t exe_n, uint32_t admin) {
-    wchar_t w[TEXT_CAP];
-    IShellItem *item = app_item(id, id_n);
-    if (item) {
-        IShellItem_Release(item);
-        wide(id, id_n, w);
-        launch(L"shell:AppsFolder\\", w, admin);
-    } else {
-        wide(exe, exe_n, w);
-        if (w[0]) launch(L"", w, admin);
-    }
-}
-
-void bar_open(const uint8_t *target, size_t n) {
-    wchar_t w[TEXT_CAP];
-    wide(target, n, w);
-    if (w[0]) launch(L"", w, false);
-}
+void bar_open(const uint8_t *target, size_t n) { bar_launch(NULL, 0, target, n, 0); }
 
 static void key(WORD vk, bool up) {
     INPUT i = {.type = INPUT_KEYBOARD, .ki = {.wVk = vk, .dwFlags = up ? KEYEVENTF_KEYUP : 0}};
@@ -579,39 +708,54 @@ DEFINE_GUID(kEnumClass, 0xbcde0395, 0xe52f, 0x467c, 0x8e, 0x3d, 0xc4, 0x57, 0x92
 DEFINE_GUID(kEnumId, 0xa95664d2, 0x9614, 0x4f35, 0xa7, 0x46, 0xde, 0x8d, 0xb6, 0x36, 0x17, 0xe6);
 DEFINE_GUID(kVolumeId, 0x5cdf2c82, 0x841e, 0x4546, 0x97, 0x22, 0x0c, 0xf7, 0x40, 0x78, 0x22, 0x9a);
 
+DEFINE_GUID(kVolumeEventsId, 0x657804fa, 0xd6ad, 0x4496, 0x8a, 0x60, 0x35, 0x27, 0x52, 0xaf, 0x4f, 0x89);
+
+typedef struct { int32_t battery, charging, volume, muted, network; } Status;
+
+static HANDLE g_status_due;                  // set when there's a reason to look before two seconds are over
+static SRWLOCK g_status_lock = SRWLOCK_INIT; // guards the rest
+static Status g_status;
+static bool g_status_asked, g_flip;
+static int32_t g_level = -1, g_delta;
+
+static HRESULT STDMETHODCALLTYPE events_query(IAudioEndpointVolumeCallback *me, REFIID id, void **out) {
+    *out = IsEqualIID(id, &IID_IUnknown) || IsEqualIID(id, &kVolumeEventsId) ? me : NULL;
+    return *out ? S_OK : E_NOINTERFACE;
+}
+static ULONG STDMETHODCALLTYPE events_count(IAudioEndpointVolumeCallback *me) { (void)me; return 1; } // never freed
+static HRESULT STDMETHODCALLTYPE on_volume(IAudioEndpointVolumeCallback *me, PAUDIO_VOLUME_NOTIFICATION_DATA d) {
+    (void)me; (void)d;
+    SetEvent(g_status_due);
+    return S_OK;
+}
+static IAudioEndpointVolumeCallbackVtbl g_events_calls = {events_query, events_count, events_count, on_volume};
+static IAudioEndpointVolumeCallback g_events = {&g_events_calls};
+
+// The volume control of the speakers in use, which is kept until others are.
 static IAudioEndpointVolume *speakers(void) {
-    IMMDeviceEnumerator *e = NULL;
+    static IMMDeviceEnumerator *all;
+    static IAudioEndpointVolume *volume;
+    static wchar_t *id;
     IMMDevice *d = NULL;
-    IAudioEndpointVolume *v = NULL;
-    if (SUCCEEDED(CoCreateInstance(&kEnumClass, NULL, CLSCTX_ALL, &kEnumId, (void **)&e))) {
-        if (SUCCEEDED(IMMDeviceEnumerator_GetDefaultAudioEndpoint(e, eRender, eMultimedia, &d))) {
-            if (FAILED(IMMDevice_Activate(d, &kVolumeId, CLSCTX_ALL, NULL, (void **)&v))) v = NULL;
-            IMMDevice_Release(d);
-        }
-        IMMDeviceEnumerator_Release(e);
+    wchar_t *now = NULL;
+    if (!all && FAILED(CoCreateInstance(&kEnumClass, NULL, CLSCTX_ALL, &kEnumId, (void **)&all))) { all = NULL; return NULL; }
+    if (SUCCEEDED(IMMDeviceEnumerator_GetDefaultAudioEndpoint(all, eRender, eMultimedia, &d))) IMMDevice_GetId(d, &now);
+    float level;
+    // It also stops working when Windows' audio service restarts.
+    if (volume && (!now || !id || wcscmp(now, id) || FAILED(IAudioEndpointVolume_GetMasterVolumeLevelScalar(volume, &level)))) {
+        IAudioEndpointVolume_UnregisterControlChangeNotify(volume, &g_events);
+        IAudioEndpointVolume_Release(volume);
+        volume = NULL;
     }
-    return v;
-}
-
-// Changes the volume by `delta` percent, and flips mute if `mute` is set.
-void bar_volume(int32_t delta, uint32_t mute) {
-    IAudioEndpointVolume *v = speakers();
-    if (!v) return;
-    float level = 0;
-    BOOL muted = FALSE;
-    IAudioEndpointVolume_GetMasterVolumeLevelScalar(v, &level);
-    IAudioEndpointVolume_GetMute(v, &muted);
-    if (delta) IAudioEndpointVolume_SetMasterVolumeLevelScalar(v, fminf(1, fmaxf(0, level + delta / 100.0f)), NULL);
-    if (mute) IAudioEndpointVolume_SetMute(v, !muted, NULL);
-    IAudioEndpointVolume_Release(v);
-}
-
-void bar_set_volume(int32_t level) {
-    IAudioEndpointVolume *v = speakers();
-    if (!v) return;
-    IAudioEndpointVolume_SetMasterVolumeLevelScalar(v, fminf(1, fmaxf(0, level / 100.0f)), NULL);
-    IAudioEndpointVolume_SetMute(v, level <= 0, NULL);
-    IAudioEndpointVolume_Release(v);
+    if (now && !volume) {
+        if (SUCCEEDED(IMMDevice_Activate(d, &kVolumeId, CLSCTX_ALL, NULL, (void **)&volume))) IAudioEndpointVolume_RegisterControlChangeNotify(volume, &g_events);
+        else volume = NULL;
+    }
+    CoTaskMemFree(id);
+    id = now;
+    if (d) IMMDevice_Release(d);
+    if (!now) { IMMDeviceEnumerator_Release(all); all = NULL; }
+    return volume;
 }
 
 // 0 offline, 1 Wi-Fi, 2 wired. A VPN counts as whatever carries it.
@@ -634,24 +778,78 @@ static int32_t network(void) {
     return kind;
 }
 
-typedef struct { int32_t battery, charging, volume, muted, network; } Status;
-
 // -1 means there is no battery or no audio device.
-void bar_status(Status *s) {
-    *s = (Status){-1, 0, -1, 0, network()};
+static Status read_status(IAudioEndpointVolume *v) {
+    Status s = {-1, 0, -1, 0, network()};
     SYSTEM_POWER_STATUS p;
     if (GetSystemPowerStatus(&p) && !(p.BatteryFlag & 128) && p.BatteryLifePercent <= 100) {
-        s->battery = p.BatteryLifePercent;
-        s->charging = p.ACLineStatus == 1;
+        s.battery = p.BatteryLifePercent;
+        s.charging = p.ACLineStatus == 1;
     }
-    IAudioEndpointVolume *v = speakers();
-    if (v) {
-        float level = 0;
-        BOOL muted = FALSE;
-        IAudioEndpointVolume_GetMasterVolumeLevelScalar(v, &level);
+    float level = 0;
+    BOOL muted = FALSE;
+    if (v && SUCCEEDED(IAudioEndpointVolume_GetMasterVolumeLevelScalar(v, &level))) {
         IAudioEndpointVolume_GetMute(v, &muted);
-        s->volume = (int32_t)lroundf(level * 100);
-        s->muted = muted;
-        IAudioEndpointVolume_Release(v);
+        s.volume = (int32_t)lroundf(level * 100);
+        s.muted = muted;
     }
+    return s;
+}
+
+// Changes the volume and reads the status. The audio service can take a twentieth of a second to answer.
+static DWORD WINAPI status_thread(void *arg) {
+    (void)arg;
+    CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    for (;;) {
+        AcquireSRWLockExclusive(&g_status_lock);
+        int32_t level = g_level, delta = g_delta;
+        bool flip = g_flip, asked = g_status_asked;
+        g_level = -1;
+        g_delta = 0;
+        g_flip = g_status_asked = false;
+        ReleaseSRWLockExclusive(&g_status_lock);
+        IAudioEndpointVolume *v = speakers();
+        float was = 0;
+        BOOL muted = FALSE;
+        if (v && level >= 0) {
+            IAudioEndpointVolume_SetMasterVolumeLevelScalar(v, fminf(1, level / 100.0f), NULL);
+            IAudioEndpointVolume_SetMute(v, level == 0, NULL);
+        }
+        if (v && delta && SUCCEEDED(IAudioEndpointVolume_GetMasterVolumeLevelScalar(v, &was)))
+            IAudioEndpointVolume_SetMasterVolumeLevelScalar(v, fminf(1, fmaxf(0, was + delta / 100.0f)), NULL);
+        if (v && flip && SUCCEEDED(IAudioEndpointVolume_GetMute(v, &muted))) IAudioEndpointVolume_SetMute(v, !muted, NULL);
+        Status s = read_status(v);
+        AcquireSRWLockExclusive(&g_status_lock);
+        bool changed = asked || memcmp(&s, &g_status, sizeof s);
+        g_status = s;
+        ReleaseSRWLockExclusive(&g_status_lock);
+        if (changed) tell(NEWS_STATUS);
+        WaitForSingleObject(g_status_due, 2000);
+    }
+}
+
+// Asks for a change: to a level unless that's negative, by `delta` percent, and flipping mute if `mute` is set.
+void bar_volume(int32_t level, int32_t delta, uint32_t mute) {
+    AcquireSRWLockExclusive(&g_status_lock);
+    if (level >= 0) { g_level = level; g_delta = 0; }
+    g_delta += delta;
+    g_flip ^= mute != 0;
+    g_status_asked = true;
+    ReleaseSRWLockExclusive(&g_status_lock);
+    SetEvent(g_status_due);
+}
+
+// Copies the last status, unless the volume is about to change again.
+void bar_status(Status *s) {
+    AcquireSRWLockShared(&g_status_lock);
+    if (!g_status_asked) *s = g_status;
+    ReleaseSRWLockShared(&g_status_lock);
+}
+
+// From now on, there's news when the status changes.
+void bar_status_start(void) {
+    g_status = (Status){-1, 0, -1, 0, 0};
+    g_status_due = CreateEventW(NULL, FALSE, FALSE, NULL);
+    HANDLE t = CreateThread(NULL, 0, status_thread, NULL, 0, NULL);
+    if (t) CloseHandle(t);
 }

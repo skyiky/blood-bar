@@ -20,11 +20,13 @@ typedef struct {
     size_t n, cap, whole; // the first `whole` bytes are complete lines
     uint32_t state;
     bool dropped; // stopped or replaced, so its thread ends the program and frees this
+    bool tied;    // ends with the bar
+    wchar_t args[]; // one per line
 } Job;
 
 static SRWLOCK g_lock = SRWLOCK_INIT; // guards the list and every job in it
 static Job *g_jobs[JOBS];
-static bool g_failed[JOBS]; // the last start didn't work
+static bool g_failed[JOBS]; // there was no memory for the last start
 
 static bool find_opencode(wchar_t out[TEXT_CAP]) {
     DWORD n = ExpandEnvironmentStringsW(L"%USERPROFILE%\\.opencode\\bin\\opencode.exe", out, TEXT_CAP);
@@ -74,38 +76,6 @@ static bool take(Job *j, const uint8_t *p, size_t n) {
     return true;
 }
 
-static DWORD WINAPI job_thread(void *arg) {
-    Job *j = arg;
-    uint8_t part[8192];
-    bool ok = true, dropped = false;
-    // Waits for the program and not for the pipe to close, because a service it started may hold on to that.
-    for (;;) {
-        bool ended = WaitForSingleObject(j->process, 0) == WAIT_OBJECT_0;
-        DWORD ready = 0, got = 0;
-        if (PeekNamedPipe(j->out, NULL, 0, NULL, &ready, NULL) && ready)
-            ReadFile(j->out, part, ready < sizeof part ? ready : sizeof part, &got, NULL);
-        AcquireSRWLockExclusive(&g_lock);
-        if (got && !take(j, part, got)) ok = false;
-        dropped = j->dropped;
-        ReleaseSRWLockExclusive(&g_lock);
-        if (dropped || !ok) { TerminateProcess(j->process, 1); break; }
-        if (got) continue;
-        if (ended) break;
-        WaitForSingleObject(j->process, 15);
-    }
-    DWORD code = 1;
-    if (ok && !dropped) GetExitCodeProcess(j->process, &code);
-    AcquireSRWLockExclusive(&g_lock);
-    dropped = j->dropped;
-    if (!dropped) {
-        if (j->n > j->whole) take(j, (const uint8_t *)"\n", 1);
-        j->state = code ? JOB_FAILED : JOB_DONE;
-    }
-    ReleaseSRWLockExclusive(&g_lock);
-    if (dropped) free_job(j);
-    return 0;
-}
-
 // What's in here ends with the bar, even if that crashes. The service it may start doesn't.
 static HANDLE tie(void) {
     static HANDLE job;
@@ -138,34 +108,72 @@ static HANDLE spawn(const wchar_t *exe, wchar_t *cmd, HANDLE out, HANDLE job) {
     return pi.hProcess;
 }
 
-static Job *start_job(const uint8_t *args, size_t n, HANDLE job) {
-    wchar_t exe[TEXT_CAP];
-    if (!find_opencode(exe) || n > COMMAND_CAP) return NULL;
-    wchar_t *text = calloc(n + 1, sizeof *text), *cmd = calloc(COMMAND_CAP + 1, sizeof *cmd);
-    Job *j = calloc(1, sizeof *j);
-    HANDLE write = NULL, thread = NULL;
+// Starts the job's program. Returns whether that worked.
+static bool run(Job *j) {
+    wchar_t exe[TEXT_CAP], *cmd = calloc(COMMAND_CAP + 1, sizeof *cmd);
+    HANDLE write = NULL;
     size_t len = 0;
-    if (text && cmd && j) {
-        MultiByteToWideChar(CP_UTF8, 0, (const char *)args, (int)n, text, (int)n);
-        len = put_arg(cmd, 0, exe, wcslen(exe));
-        for (wchar_t *s = text; len && s;) {
-            wchar_t *end = wcschr(s, '\n');
-            len = put_arg(cmd, len, s, end ? (size_t)(end - s) : wcslen(s));
-            s = end ? end + 1 : NULL;
-        }
+    if (cmd && find_opencode(exe)) len = put_arg(cmd, 0, exe, wcslen(exe));
+    for (const wchar_t *s = j->args; len && s;) {
+        const wchar_t *end = wcschr(s, '\n');
+        len = put_arg(cmd, len, s, end ? (size_t)(end - s) : wcslen(s));
+        s = end ? end + 1 : NULL;
     }
     if (len && CreatePipe(&j->out, &write, NULL, 1 << 16)) {
         SetHandleInformation(write, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
-        j->process = spawn(exe, cmd, write, job);
+        j->process = spawn(exe, cmd, write, j->tied ? tie() : NULL);
         CloseHandle(write);
-        j->state = JOB_RUNNING;
-        if (j->process) thread = CreateThread(NULL, 0, job_thread, j, 0, NULL);
-        if (j->process && !thread) TerminateProcess(j->process, 1);
     }
-    free(text);
     free(cmd);
-    if (thread) { CloseHandle(thread); return j; }
-    if (j) free_job(j);
+    return j->process != NULL;
+}
+
+static DWORD WINAPI job_thread(void *arg) {
+    Job *j = arg;
+    uint8_t part[8192];
+    bool ok = run(j), dropped = false;
+    DWORD rest = 15;
+    // Waits for the program and not for the pipe to close, because a service it started may hold on to that.
+    while (ok) {
+        bool ended = WaitForSingleObject(j->process, 0) == WAIT_OBJECT_0;
+        DWORD ready = 0, got = 0;
+        if (PeekNamedPipe(j->out, NULL, 0, NULL, &ready, NULL) && ready)
+            ReadFile(j->out, part, ready < sizeof part ? ready : sizeof part, &got, NULL);
+        AcquireSRWLockExclusive(&g_lock);
+        if (got && !take(j, part, got)) ok = false;
+        dropped = j->dropped;
+        ReleaseSRWLockExclusive(&g_lock);
+        if (dropped || !ok) { TerminateProcess(j->process, 1); break; }
+        if (got) { rest = 15; continue; }
+        if (ended) break;
+        // The listener can be quiet for hours.
+        WaitForSingleObject(j->process, rest);
+        if (j->tied && rest < 100) rest += 5;
+    }
+    DWORD code = 1;
+    if (ok && !dropped) GetExitCodeProcess(j->process, &code);
+    AcquireSRWLockExclusive(&g_lock);
+    dropped = j->dropped;
+    if (!dropped) {
+        if (j->n > j->whole) take(j, (const uint8_t *)"\n", 1);
+        j->state = code ? JOB_FAILED : JOB_DONE;
+    }
+    ReleaseSRWLockExclusive(&g_lock);
+    if (dropped) free_job(j);
+    return 0;
+}
+
+// Everything happens on the job's own thread, because starting a program takes Windows a few frames.
+static Job *start_job(const uint8_t *args, size_t n, bool tied) {
+    if (n > COMMAND_CAP) return NULL;
+    Job *j = calloc(1, sizeof *j + (n + 1) * sizeof(wchar_t));
+    if (!j) return NULL;
+    j->state = JOB_RUNNING;
+    j->tied = tied;
+    MultiByteToWideChar(CP_UTF8, 0, (const char *)args, (int)n, j->args, (int)n);
+    HANDLE t = CreateThread(NULL, 0, job_thread, j, 0, NULL);
+    if (t) { CloseHandle(t); return j; }
+    free_job(j);
     return NULL;
 }
 
@@ -184,7 +192,7 @@ static void drop_job(uint32_t slot) {
 void bar_job_start(uint32_t slot, const uint8_t *args, size_t n) {
     if (slot >= JOBS) return;
     drop_job(slot);
-    Job *j = start_job(args, n, slot == LISTENER ? tie() : NULL);
+    Job *j = start_job(args, n, slot == LISTENER);
     AcquireSRWLockExclusive(&g_lock);
     g_jobs[slot] = j;
     g_failed[slot] = !j;

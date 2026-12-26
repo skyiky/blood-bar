@@ -78,7 +78,6 @@ fn open_panel(mut s: State, panel: Panel) needs { Win, Native } {
         open_day(mut s)
     } else {
         s.quick = Quick { bright: Native.brightness(-1).to_i64() }
-        Native.status(mut s.status)
         s.since_wifi = 0
         take_networks(mut s.quick, networks_text(1))
     }

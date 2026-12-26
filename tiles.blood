@@ -1,0 +1,44 @@
+/// Small pictures that change while something moves, drawn as boxes. Giving the graphics card a new picture takes
+/// 3 ms however small it is, and at times longer than a frame.
+namespace bar
+
+/// Pixels next to each other in one color, which is its alpha, red, green and blue.
+@derive(Copy, Eq) struct Tile { x: u64, y: u64, w: u64, h: u64, ink: u32 }
+
+fn ink_at(px: Vec<u8>, at: u64) -> u32 { (px[at + 3].to_u32() << 24) | (px[at].to_u32() << 16) | (px[at + 1].to_u32() << 8) | px[at + 2].to_u32() }
+
+/// The boxes for the columns from `from` to `to` of a picture that's `w` wide. There are none where it's clear.
+fn tiles_of(px: Vec<u8>, w: u64, from: u64, to: u64) -> Vec<Tile> {
+    let out: Vec<Tile> = []
+    // For each column, the box that starts there and ends in the row above, counted from 1.
+    let above = std.Vec.filled<u64>(to - from, 0)
+    for y in 0..px.len() / 4 / w {
+        let x = from
+        while x < to {
+            let ink = ink_at(px, (y * w + x) * 4)
+            let end = x + 1
+            while end < to && ink_at(px, (y * w + end) * 4) == ink { above[end - from] = 0; end += 1 }
+            let up = above[x - from]
+            if ink >> 24 == 0 { above[x - from] = 0 }
+            else if up > 0 && out[up - 1].ink == ink && out[up - 1].w == end - x { out[up - 1].h += 1 }
+            else { out.push(Tile { x, y, w: end - x, h: 1, ink }); above[x - from] = out.len() }
+            x = end
+        }
+    }
+    out
+}
+
+/// The same the other way around, in a picture that's `w` wide.
+fn mirrored(tiles: Vec<Tile>, w: u64) -> Vec<Tile> {
+    let out: Vec<Tile> = []
+    for t in tiles { out.push(Tile { x: w - t.x - t.w, ..t }) }
+    out
+}
+
+/// Draws them behind what's in the open box, where a point is `scale` pixels.
+fn draw_tiles(tiles: Vec<Tile>, scale: f32, mut v: ui.View<Msg>) {
+    for t in tiles {
+        let at = ui.Rect.new(t.x.to_f32() / scale, t.y.to_f32() / scale, t.w.to_f32() / scale, t.h.to_f32() / scale)
+        let _ = v.paint_rect(ui.PaintRect { at, fill: ui.Color.from_rgb(t.ink & 0xffffff, (t.ink >> 24).to_f32() / 255.0) })
+    }
+}

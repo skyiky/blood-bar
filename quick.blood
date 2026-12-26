@@ -211,9 +211,10 @@ fn press_net(mut s: State, name: str) needs { Win, Native } {
 }
 
 fn join_net(mut s: State, name: str, password: str) needs { Native } {
-    let e = Native.wifi_join(std.bytes.of_str(name), std.bytes.of_str(password))
-    s.quick.joining = if e == 0 { name.clone() } else { "" }
-    s.quick.failed = if e == 0 { "" } else { name.clone() }
+    Native.wifi_join(std.bytes.of_str(name), std.bytes.of_str(password))
+    s.quick.joining = name.clone()
+    s.quick.failed = ""
     s.quick.ticks = 0
-    if e == 0 { s.quick.open = ""; s.quick.password = "" }
+    s.quick.open = ""
+    s.quick.password = ""
 }

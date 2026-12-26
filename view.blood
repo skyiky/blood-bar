@@ -345,6 +345,21 @@ fn draw_bar(s: State, n: u64, mut v: ui.View<Msg>) {
     }
 }
 
+fn nth(i: Option<u64>) -> u64 { if i is .Some(k) { k + 1 } else { 0 } }
+
+/// What `tick` can change on the bars, as text, to notice when they have to be drawn again.
+fn bar_text(s: State) -> str {
+    let st = s.status
+    let out = "${s.clock}\n${s.caption.main}\n${s.caption.more}\n${s.caption.unsaved} ${st.battery} ${st.charging} ${st.volume} ${st.muted} ${st.network}"
+    out.push(" ${s.volume_ticks > 0} ${s.tray.is_empty()} ${has_news(s.day)} ${nth(s.active_app)} ${nth(s.hover)} ${nth(s.lamp_at)} ${nth(held_app(s))} ${s.toasts.note.id} ${s.lively}")
+    for c in s.screens { out.push("\n${c.left} ${c.width} ${c.hidden}") }
+    for a in s.apps {
+        out.push("\n${a.id}\t${a.name}\t${a.tasks.len()} ${a.pinned} ${a.flash} ${a.badge_rev} ${a.progress.state} ${a.progress.value}")
+        if a.progress.state == PROGRESS_UNKNOWN { out.push(" ${s.pulse}") }
+    }
+    out
+}
+
 /// What's on the bar, from the glass at the back to the blood at the front.
 fn draw_strip(s: State, n: u64, mut v: ui.View<Msg>) {
     let c = s.screens[n]
@@ -485,7 +500,7 @@ fn draw_panel(s: State, mut v: ui.View<Msg>) {
             v.spacer("side", .Fixed(left), .Fixed(1.0))
             let frame = v.style(ui.Style { corners: .Sharp, clip_children: true })
             v.stack("launcher", ui.Box { w: .Fixed(w), h: .Fixed(std.f32.round(tall * scale) / scale), style: frame }) { mut v =>
-                draw_plate(s.prompt, w, mut v)
+                draw_plate(s.prompt.sides, w, mut v)
                 if !s.prompt.light.is_none() { v.image_styled("light", ui.Size { w, h: FIELD_H }, s.prompt.light, v.style(ui.Style { opacity: s.screens[s.at].lamp.glow })) }
                 // It ends above the line at the bottom, also while it's cut off.
                 v.col("content", ui.Box { h: .Fixed((std.f32.round(tall * scale) - line_px(scale)) / scale), style: frame }) { mut v => draw_prompt_panel(s, mut v) }
