@@ -11,13 +11,14 @@
 #include <ntddvdeo.h>
 #include <powrprof.h>
 #include <wlanapi.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 // ---------------------------------------------------------------- apps
 
-typedef struct { wchar_t *id, *name, *exe; int uses; uint8_t *px; } AppEntry;
+typedef struct { wchar_t *id, *name, *exe; int uses; uint8_t *px; int side; } AppEntry; // the icon is a square
 typedef struct { AppEntry *at; int n, cap; } AppList;
 typedef struct { wchar_t id[TEXT_CAP]; int uses; } Use;
 
@@ -112,8 +113,9 @@ static DWORD WINAPI apps_thread(void *arg) {
     AppList next = read_apps(), old = g_apps;
     AcquireSRWLockExclusive(&g_apps_lock);
     for (int i = 0; i < next.n; i++) for (int k = 0; k < old.n; k++)
-        if (old.at[k].px && next.at[i].id && old.at[k].id && !wcscmp(next.at[i].id, old.at[k].id)) {
+        if (old.at[k].px && old.at[k].side >= size && next.at[i].id && old.at[k].id && !wcscmp(next.at[i].id, old.at[k].id)) {
             next.at[i].px = old.at[k].px;
+            next.at[i].side = old.at[k].side;
             old.at[k].px = NULL;
         }
     g_apps = next;
@@ -133,6 +135,7 @@ static DWORD WINAPI apps_thread(void *arg) {
             fit(p, size, px);
             AcquireSRWLockExclusive(&g_apps_lock);
             next.at[i].px = px;
+            next.at[i].side = size;
             ReleaseSRWLockExclusive(&g_apps_lock);
         }
         free(p.px);
@@ -142,10 +145,11 @@ static DWORD WINAPI apps_thread(void *arg) {
     return 0;
 }
 
-// Reads the apps again in the background. Icons are `size` pixels, the same on every call.
+// Reads the apps again in the background. `size` is the largest icon that's needed, in pixels. They're kept
+// twice as large, so smaller ones are sharp too.
 void bar_apps_refresh(uint32_t size) {
     if (InterlockedExchange(&g_apps_busy, 1)) return;
-    HANDLE t = CreateThread(NULL, 0, apps_thread, (void *)(intptr_t)size, 0, NULL);
+    HANDLE t = CreateThread(NULL, 0, apps_thread, (void *)(intptr_t)(size * 2), 0, NULL);
     if (t) CloseHandle(t); else InterlockedExchange(&g_apps_busy, 0);
 }
 
@@ -175,14 +179,31 @@ uint64_t bar_apps_list(uint8_t *out, size_t cap) {
     return n;
 }
 
+// Averages a square of straight-alpha RGBA down to another size.
+static void shrink(const uint8_t *in, int from, int to, uint8_t *out) {
+    const double step = (double)from / to;
+    for (int dy = 0; dy < to; dy++) for (int dx = 0; dx < to; dx++) {
+        double x0 = dx * step, y0 = dy * step, x1 = x0 + step, y1 = y0 + step, s[3] = {0}, a = 0;
+        for (int y = (int)y0; y < y1 && y < from; y++) for (int x = (int)x0; x < x1 && x < from; x++) {
+            const uint8_t *q = in + (y * from + x) * 4;
+            double k = (fmin(x1, x + 1) - fmax(x0, x)) * (fmin(y1, y + 1) - fmax(y0, y)) * q[3];
+            for (int c = 0; c < 3; c++) s[c] += q[c] * k;
+            a += k;
+        }
+        uint8_t *o = out + (dy * to + dx) * 4;
+        for (int c = 0; c < 3; c++) o[c] = a > 0 ? (uint8_t)fmin(255, s[c] / a + 0.5) : 0;
+        o[3] = (uint8_t)fmin(255, a / (step * step) + 0.5);
+    }
+}
+
 // Returns 0 until the icon is loaded.
 uint32_t bar_apps_icon(const uint8_t *id, size_t id_n, uint32_t size, uint8_t *out, size_t cap) {
     wchar_t w[TEXT_CAP];
     wide(id, id_n, w);
     uint32_t ok = 0;
     AcquireSRWLockShared(&g_apps_lock);
-    for (int i = 0; i < g_apps.n && !ok; i++) if (g_apps.at[i].px && !wcscmp(g_apps.at[i].id, w) && cap >= (size_t)size * size * 4) {
-        memcpy(out, g_apps.at[i].px, (size_t)size * size * 4);
+    for (int i = 0; i < g_apps.n && !ok; i++) if (g_apps.at[i].px && !wcscmp(g_apps.at[i].id, w) && size && cap >= (size_t)size * size * 4) {
+        shrink(g_apps.at[i].px, g_apps.at[i].side, (int)size, out);
         ok = 1;
     }
     ReleaseSRWLockShared(&g_apps_lock);

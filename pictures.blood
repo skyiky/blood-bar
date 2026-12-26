@@ -50,7 +50,9 @@ fn refresh_launches(mut s: State, mut w: ui.Window) -> bool needs { Native, ui.W
     }
     changed
 }
+/// The size of app icons in the panels in pixels, and the largest on any screen.
 fn launch_px(s: State) -> u64 { (LAUNCH_ICON * s.screens[s.at].scale).to_u64() }
+fn most_px(s: State) -> u64 { let most: u64 = 0; for c in s.screens { most = std.num.max(most, (LAUNCH_ICON * c.scale).to_u64()) }; most }
 
 /// The next app that still needs an icon on a screen, as greyscale pixels. Apps with a creature don't, unless
 /// there's a custom icon for them.

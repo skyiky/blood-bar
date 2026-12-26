@@ -213,28 +213,26 @@ fn glow_lamps(mut s: State, now: f64, dt: f32) -> bool {
     moved
 }
 
-/// The light of the lamp on the box below, whose text field is `w` by `h` pixels: along its upper edge, and
-/// a little further down.
-fn shine_below(w: u64, h: u64, middle: f32, p: f32) -> Vec<u8> {
+/// The light of the lamp on the launcher, whose text field is `w` by `h` pixels. It fades towards the
+/// bottom.
+fn shine_below(w: u64, h: u64, p: f32) -> Vec<u8> {
     let px = std.Vec.filled<u8>(w * h * 4, 0)
     let shades = lamp_shades(0.0)
     for y in 0..h {
-        let down = 0.15 * std.f32.exp(0.0 - y.to_f32() / (15.0 * p)) + if y.to_f32() < p { 0.42f32 } else { 0.0f32 }
+        let down = 0.15 * std.f32.exp(0.0 - y.to_f32() / (15.0 * p))
         for x in 0..w {
-            let across = (x.to_f32() + 0.5 - middle) / (170.0 * p)
+            let across = ((x.to_f32() + 0.5) / w.to_f32() - 0.5) * 3.5
             lay_light(mut px, (y * w + x) * 4, down * std.f32.exp(0.0 - across * across), shades)
         }
     }
     px
 }
-/// Draws that light once for the open box. Returns whether it did.
+/// Draws that light once for the open launcher, which stretches it to its width. Returns whether it did.
 fn refresh_light(mut s: State, mut w: ui.Window) -> bool needs { ui.WindowHost } {
     if !s.prompt.light.is_none() { return false }
-    let c = s.screens[s.at]
-    let (x, _, wide, _) = prompt_frame(s)
-    let (middle, _, _) = lamp_spot(s, c)
-    let (pw, ph) = ((wide * c.scale).to_u64(), (FIELD_H * c.scale).to_u64())
-    s.prompt.light = w.replace_image(ui.ImageId.none(), shine_below(pw, ph, (c.left + middle - x) * c.scale, c.scale), pw, ph)
+    let scale = s.screens[s.at].scale
+    let (pw, ph) = ((SEARCH_W * scale).to_u64(), (FIELD_H * scale).to_u64())
+    s.prompt.light = w.replace_image(ui.ImageId.none(), shine_below(pw, ph, scale), pw, ph)
     true
 }
 

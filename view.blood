@@ -477,24 +477,23 @@ fn draw_popup(s: State, mut v: ui.View<Msg>) {
 }
 
 fn draw_panel(s: State, mut v: ui.View<Msg>) {
-    let floats = s.panel is .Prompt
-    let frame = v.style(ui.Style {
-        bg: .Some(ui.Color.from_rgb(0x0e0e10, 1.0)), border: .Some(ui.Color.from_rgb(0x2a2a2e, 1.0)), border_w: 1.0
-        corners: if floats { .Rounded } else { .Sharp }, radius: PROMPT_RADIUS
-    })
-    v.stack("panel", ui.Box { h: .Fill, style: frame }) { mut v =>
-        if floats && !s.prompt.light.is_none() {
-            let (_, _, w, _) = prompt_frame(s)
-            v.image_styled("light", ui.Size { w, h: FIELD_H }, s.prompt.light, v.style(ui.Style { opacity: s.screens[s.at].lamp.glow }))
-        }
-        v.col("content", ui.Box { h: .Fill, pad: ui.Insets.all(if floats { 0.0 } else { POPUP_PAD }) }) { mut v =>
-            match s.panel {
-                .None => {}
-                .Prompt => draw_prompt_panel(s, mut v)
-                .Quick => draw_quick_panel(s, mut v)
-                .Day => draw_day_panel(s, mut v)
+    if s.panel is .Prompt {
+        let (wide, tall) = prompt_now(s)
+        let (left, w) = prompt_at(s, wide)
+        let scale = s.screens[s.at].scale
+        v.row("panel", ui.Box { h: .Fill }) { mut v =>
+            v.spacer("side", .Fixed(left), .Fixed(1.0))
+            let frame = v.style(ui.Style { corners: .Sharp, clip_children: true })
+            v.stack("launcher", ui.Box { w: .Fixed(w), h: .Fixed(std.f32.round(tall * scale) / scale), style: frame }) { mut v =>
+                draw_plate(s.prompt, w, mut v)
+                if !s.prompt.light.is_none() { v.image_styled("light", ui.Size { w, h: FIELD_H }, s.prompt.light, v.style(ui.Style { opacity: s.screens[s.at].lamp.glow })) }
+                // It ends above the line at the bottom, also while it's cut off.
+                v.col("content", ui.Box { h: .Fixed((std.f32.round(tall * scale) - line_px(scale)) / scale), style: frame }) { mut v => draw_prompt_panel(s, mut v) }
             }
         }
+        v.on_input { move e => if e.kind is .Wheel { dy, .. } { .Send(.Scroll(dy)) } else { .Pass } }
+        return
     }
-    v.on_input { move e => if e.kind is .Wheel { dy, .. } && s.panel is .Prompt { .Send(.Scroll(dy)) } else { .Pass } }
+    let frame = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(PROMPT_FILL, 1.0)), border: .Some(ui.Color.from_rgb(PROMPT_LINE, 1.0)), border_w: 1.0, corners: .Sharp, pad: ui.Insets.all(POPUP_PAD) })
+    v.col("panel", ui.Box { h: .Fill, style: frame }) { mut v => if s.panel is .Quick { draw_quick_panel(s, mut v) } else { draw_day_panel(s, mut v) } }
 }

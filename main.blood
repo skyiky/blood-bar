@@ -132,6 +132,8 @@ struct State {
     look_ticks: u64 = 0
     /// When the bars' ends and the notification last moved.
     glide_ns: u64 = 0
+    /// They're still moving.
+    gliding: bool = false
     blink_ticks: u64 = 0
     since_blink: i64 = 0
     /// Windows' animation setting. Without it, creatures still sleep and wake, but don't move.
@@ -142,6 +144,8 @@ struct State {
 
     panel: Panel = .None
     panel_hwnd: u64 = 0
+    /// The panel's window is visible, and was given the focus.
+    panel_up: bool = false
     /// The panel has had the focus, so losing it closes the panel.
     panel_front: bool = false
     /// The window that was in front before the panel, to go back to.
@@ -192,25 +196,27 @@ fn toward(mut x: f32, to: f32, by: f32) -> bool {
     true
 }
 
-/// Moves the bars' ends, their lamps, the notification there and dragged apps on to the time `now`. True if
-/// the bars need drawing again.
+/// Moves the bars' ends, their lamps, the notification there, dragged apps and the launcher's size on to the
+/// time `now`. True if anything changed.
 fn glide(mut s: State, now: u64) -> bool {
     let note_to = if s.toasts.note.id == 0 || s.toasts.leaving { 0.0f32 } else { 1.0f32 }
     // Nothing to see yet.
     for n in 0..s.screens.len() { if s.screens[n].glass.image.is_none() { s.screens[n].shut = ends_to(s.screens[n]) } }
     let passed = now.saturating_sub(s.glide_ns)
-    if passed < FRAME_NS { return false }
+    if passed < FRAME_NS { return s.gliding }
     s.glide_ns = now
     // The first step after a rest is as short as the others.
     let dt = if s.lively { std.f32.min(0.034, passed.to_f64().to_f32() / 1000000000.0) } else { 1.0 }
     let moved = toward(mut s.toasts.slide, note_to, dt / SLIDE_S)
     if glide_apps(mut s, dt) { moved = true }
+    if grow_prompt(mut s, dt) { moved = true }
     if glow_lamps(mut s, now.to_f64() / 1000000000.0, dt) { moved = true }
     for n in 0..s.screens.len() {
         let to = ends_to(s.screens[n])
         if toward(mut s.screens[n].shut, to, dt / SHUT_S) { moved = true }
     }
     if s.toasts.leaving && s.toasts.slide == 0.0 { s.toasts.note = Note { id: 0 }; s.toasts.leaving = false }
+    s.gliding = moved
     moved
 }
 
@@ -277,7 +283,7 @@ fn update(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Win, Native, s
         .OverLamp(at) => s.lamp_at = at
         .Recent => { s.prompt.recent = !s.prompt.recent; find_hits(mut s.prompt, s.ask); s.focus_in = 1 }
         .ClickPrompt => { open_panel(mut s, .Prompt); s.prompt.talking = s.panel is .Prompt && wants_look(s.ask) }
-        .Query(text) => { s.prompt.query = text.clone(); s.prompt.armed = .None; find_hits(mut s.prompt, s.ask); if s.prompt.talking { s.prompt.at = if need_at(s.ask) is .Some(i) { typed_choice(s.ask.needs[i], text) } else { .None } } }
+        .Query(text) => { s.prompt.browsing = false; s.prompt.query = text.clone(); s.prompt.armed = .None; find_hits(mut s.prompt, s.ask); if s.prompt.talking { s.prompt.at = if need_at(s.ask) is .Some(i) { typed_choice(s.ask.needs[i], text) } else { .None } } }
         .Choose(k) => if !s.prompt.talking { s.prompt.at = .Some(k) }
         .Step(by) => {
             // The arrows move the choice when there is one, and scroll otherwise. Page up and down always scroll.
@@ -287,13 +293,14 @@ fn update(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Win, Native, s
             else {
                 if s.prompt.hits.is_empty() && by == 1 { s.prompt.recent = true; find_hits(mut s.prompt, s.ask) }
                 step_choice(mut s.prompt, s.prompt.hits.len(), by)
+                s.prompt.browsing = true
             }
         }
         .Scroll(dy) => if s.prompt.talking { let (lines, _) = talk_lines(s.ask); scroll_reply(mut s.prompt, lines.len(), talk_rows(s.ask), dy) }
         .TakeHit(k) => if s.prompt.talking { take_choice(mut s, k) } else { take_hit(mut s, k) }
         .Submit => if s.prompt.talking { submit_reply(mut s) } else if s.prompt.at is .Some(k) { take_hit(mut s, k) }
         .AskNow => if s.prompt.talking && need_at(s.ask) is .Some(_) { submit_reply(mut s) } else { ask(mut s) }
-        .NextFolder => if !s.prompt.talking { next_folder(mut s.prompt) }
+        .NextFolder => if !s.prompt.talking { next_folder(mut s.prompt); s.prompt.picking = true }
         .OpenTerminal => open_session(mut s, s.ask.id.clone(), s.ask.dir.clone())
         .StopAsk => stop(mut s.ask)
         .LastQuestion => if need_at(s.ask) is .Some(i) && s.ask.needs[i].at > 0 { s.ask.needs[i].at -= 1; s.ask.error = ""; s.focus_in = 1 }
@@ -388,7 +395,8 @@ fn lay_windows(s: State, mut sh: ui.app.Shell<Pane, Msg>) {
         sh.window_with(.Panel, PANEL_TITLE, ui.app.WindowSpec { kind: .FloatingPanel {
             size: ui.app.Size { w, h }
             origin: .Some(ui.app.Point { x, y })
-            focus: .Activating, close: .Close
+            // Hidden until it's clear, or Windows' own background would flash up.
+            focus: .Activating, close: .Close, visible: s.panel_hwnd != 0
         } })
     }
     sh.every("tick", std.time.millis(if busy(s) { BUSY_MS } else { IDLE_MS }), .Tick)
@@ -427,7 +435,7 @@ fn join_windows(mut s: State, mut r: ui.app.Runner<Pane, Msg>) needs { Win, Nati
             // First, so that apps send their icons here and not to Explorer.
             Native.hide_taskbar(if s.prefs.hide_taskbar { 1 } else { 0 })
             Native.tray_start()
-            Native.apps_refresh(launch_px(s).to_u32())
+            Native.apps_refresh(most_px(s).to_u32())
         }
     }
     if flags & FLAG_PROMPT != 0 { s.over = screen_in_use(s); open_panel(mut s, .Prompt) }
@@ -447,9 +455,12 @@ fn join_windows(mut s: State, mut r: ui.app.Runner<Pane, Msg>) needs { Win, Nati
         s.panel_hwnd = own_window(PANEL_TITLE)
         if s.panel_hwnd != 0 {
             let _ = Native.attach(s.panel_hwnd, r.window_handle(.Panel), KIND_PANEL)
-            if s.panel is .Prompt { round_window(s.panel_hwnd) }
-            let _ = Win.set_foreground(s.panel_hwnd)
+            clear_window(s.panel_hwnd)
+            r.invalidate(.Panel)
         }
+    } else if s.panel_hwnd != 0 && !(s.panel is .None) && !s.panel_up {
+        s.panel_up = true
+        let _ = Win.set_foreground(s.panel_hwnd)
     }
     place_windows(s)
 }
@@ -485,8 +496,10 @@ fn renew(mut s: State, mut r: ui.app.Runner<Pane, Msg>) needs { Win, Native, std
     keep_ask(mut s)
     if glide(mut s, r.now_ns()) {
         all = true
-        // The lamp shines on it.
-        if s.panel is .Prompt { r.invalidate(.Panel) }
+        // Without a pause before the next frame, or half of them would be missed.
+        if !breathes(s) { r.wake_now() }
+        // The lamp shines on it, and it needs its space before it's drawn larger.
+        if s.panel is .Prompt { place_panel(s); r.invalidate(.Panel) }
     }
     for n in 0..s.screens.len() {
         // The window of a new screen opens next turn.
@@ -503,8 +516,9 @@ fn renew(mut s: State, mut r: ui.app.Runner<Pane, Msg>) needs { Win, Native, std
     }
     if s.panel is .None {
         // Its pictures closed with it.
-        if s.panel_hwnd != 0 { s.day.icons = []; s.prompt.light = ui.ImageId.none(); for i in 0..s.prompt.apps.len() { s.prompt.apps[i].icon = ui.ImageId.none(); s.prompt.apps[i].face = .None } }
+        if s.panel_hwnd != 0 { s.day.icons = []; s.prompt.light = ui.ImageId.none(); s.prompt.sides = Sides {}; for i in 0..s.prompt.apps.len() { s.prompt.apps[i].icon = ui.ImageId.none(); s.prompt.apps[i].face = .None } }
         s.panel_hwnd = 0
+        s.panel_up = false
     } else if s.panel_hwnd != 0 {
         if s.focus_in > 0 {
             s.focus_in -= 1
@@ -512,7 +526,7 @@ fn renew(mut s: State, mut r: ui.app.Runner<Pane, Msg>) needs { Win, Native, std
         }
         if s.panel is .Prompt {
             let drawn = false
-            let _ = r.with_window(.Panel) { mut w => drawn = refresh_launches(mut s, mut w); if refresh_light(mut s, mut w) { drawn = true } }
+            let _ = r.with_window(.Panel) { mut w => drawn = refresh_launches(mut s, mut w); if refresh_light(mut s, mut w) { drawn = true }; if refresh_sides(mut s, mut w) { drawn = true } }
             if drawn { r.invalidate(.Panel) }
         } else if s.panel is .Day {
             let drawn = false

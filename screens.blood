@@ -199,7 +199,18 @@ fn place_windows(s: State) needs { Native } {
         place_on(c, c.shade_hwnd, c.left, c.top, whole_pt(c.width), whole_pt(whole + gap_h(s.prefs, c)))
         if c.hwnd != 0 { Native.keep_inside(c.hwnd, c.area.left, c.area.top, c.area.right, c.area.bottom) }
     }
+    if s.popup_hwnd != 0 && !(s.popup is .None) { let (x, w, h) = popup_frame(s); place_on(s.screens[s.at], s.popup_hwnd, x, popup_top(s), w, h) }
+    place_panel(s)
+}
+
+fn place_panel(s: State) needs { Native } {
+    if s.panel_hwnd == 0 || s.panel is .None { return }
     let c = s.screens[s.at]
-    if s.popup_hwnd != 0 && !(s.popup is .None) { let (x, w, h) = popup_frame(s); place_on(c, s.popup_hwnd, x, popup_top(s), w, h) }
-    if s.panel_hwnd != 0 && !(s.panel is .None) { let (x, y, w, h) = panel_frame(s); place_on(c, s.panel_hwnd, x, y, w, h) }
+    let (x, y, w, h) = panel_frame(s)
+    place_on(c, s.panel_hwnd, x, y, w, h)
+    if !(s.panel is .Prompt) { Native.keep_whole(s.panel_hwnd); return }
+    // The window ends where the launcher does, so clicks next to it reach what's there.
+    if s.prompt.solid_w == 0.0 { return }
+    let (left, wide) = prompt_at(s, s.prompt.solid_w)
+    Native.keep_inside(s.panel_hwnd, px_of(c, x + left), px_of(c, y), px_of(c, x + left + wide), px_of(c, y + s.prompt.solid_h))
 }

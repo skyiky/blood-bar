@@ -34,6 +34,7 @@ extern service Native {
     fn screens(mut out: [i32]) -> u64 = "bar_screens"
     fn place(hwnd: u64, x: i32, y: i32, w: i32, h: i32) = "bar_place"
     fn keep_inside(hwnd: u64, left: i32, top: i32, right: i32, bottom: i32) = "bar_keep_inside"
+    fn keep_whole(hwnd: u64) = "bar_keep_whole"
     fn app_exe(hwnd: u64, mut out: [u8]) -> u64 = "bar_app_exe"
     fn app_id(hwnd: u64, mut out: [u8]) -> u64 = "bar_app_id"
     fn app_name(id: [u8], exe: [u8], mut out: [u8]) -> u64 = "bar_app_name"
@@ -151,10 +152,6 @@ const WS_EX_TOOLWINDOW: u64 = 0x80
 const WS_EX_APPWINDOW: u64 = 0x40000
 const WS_EX_NOACTIVATE: u64 = 0x8000000
 const DWMWA_CLOAKED: u32 = 14
-const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33
-const DWMWA_BORDER_COLOR: u32 = 34
-const DWMWCP_ROUND: u32 = 2
-const DWMWA_COLOR_NONE: u32 = 0xFFFFFFFE
 const DWMWA_SYSTEMBACKDROP_TYPE: u32 = 38
 const DWMSBT_NONE: u32 = 1
 const SW_MINIMIZE: i32 = 6
@@ -227,12 +224,6 @@ fn animations_on() -> bool needs { Win } {
     let on = Rect { left: 1 }
     let _ = Win.system_rect(SPI_GETCLIENTAREAANIMATION, 0, mut on, 0)
     on.left != 0
-}
-
-/// Cuts a window's corners off at Windows' own radius, 8 points, without the border that comes with it.
-fn round_window(hwnd: u64) needs { Win } {
-    let _ = Win.set_dwm_attribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, [DWMWCP_ROUND], 4)
-    let _ = Win.set_dwm_attribute(hwnd, DWMWA_BORDER_COLOR, [DWMWA_COLOR_NONE], 4)
 }
 
 /// Leaves what a window doesn't draw empty, where Windows would put a tinted copy of the wallpaper.

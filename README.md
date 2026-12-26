@@ -28,15 +28,15 @@ The bar is one piece of dark glass that gets lighter towards the bottom and ends
 
 ## Several screens
 
-Every screen has a bar with all apps, whichever screen their windows are on. It follows the screen's own scale, and comes and goes when you plug a screen in or out. Menus and panels open on the screen you clicked, and the Windows key opens the box on the screen of the app in use. The ends of a bar close only for windows on its own screen, and a fullscreen app hides only the bar there. A new notification shows on all of them.
+Every screen has a bar with all apps, whichever screen their windows are on. It follows the screen's own scale, and comes and goes when you plug a screen in or out. Menus and panels open on the screen you clicked, and the Windows key opens the launcher on the screen of the app in use. The ends of a bar close only for windows on its own screen, and a fullscreen app hides only the bar there. A new notification shows on all of them.
 
-## The lamp and its box
+## The lamp and the launcher
 
-The lamp in the middle is dark until you click it or press the Windows key. Then it lights up, and a box to type in appears below the bar.
+The lamp in the middle is dark until you click it or press the Windows key. Then it lights up, and the launcher appears below the bar: a text box that opens apps and asks OpenCode. It has the bar's lit rim, along the top. It's only as wide as what you type. Longer names in the list are cut off until you go there with the arrow keys. An answer takes its full width.
 
 Type an app's name, a word in it or its initials, and press Enter to open it. When no app matches, Enter asks OpenCode instead. Ctrl+Enter always asks. The list also searches your files and the web, and typing `lock`, `sleep`, `restart` or `shut down` does that. The last two need a second Enter.
 
-The answer appears under the box as it's written. Type again to reply, or press Enter with nothing typed to continue in the terminal. You can close the box while OpenCode works, and the lamp tells how it's going:
+The answer appears under the text as it's written. Type again to reply, or press Enter with nothing typed to continue in the terminal. You can close the launcher while OpenCode works, and the lamp tells how it's going:
 
 | Lamp | Meaning |
 | --- | --- |
@@ -47,9 +47,9 @@ The answer appears under the box as it's written. Type again to reply, or press 
 
 A click on it then goes straight to the answer or to what OpenCode needs. If the bar restarts or loses OpenCode for a moment, it finds the question again, along with anything that's waiting.
 
-Permissions and questions are answered in the box too. You see the command or change first, then choose with a click, or the arrows and Enter. Enter only takes what you chose with the arrows, never what the pointer is on, so a stray Enter doesn't allow anything. While you've typed something, you can only refuse. **Always allow** shows what it would cover and takes a second press. **Don't allow** stops OpenCode, unless you type what it should do instead. For a question, choose an option or type your own answer. The few kinds of question that don't fit are left to the terminal.
+Permissions and questions are answered in the launcher too. You see the command or change first, then choose with a click, or the arrows and Enter. Enter only takes what you chose with the arrows, never what the pointer is on, so a stray Enter doesn't allow anything. While you've typed something, you can only refuse. **Always allow** shows what it would cover and takes a second press. **Don't allow** stops OpenCode, unless you type what it should do instead. For a question, choose an option or type your own answer. The few kinds of question that don't fit are left to the terminal.
 
-What you ask runs in the folder of your latest OpenCode session. Tab changes it. With nothing typed, the down arrow or the clock at the right lists recent sessions, and choosing one opens it in the terminal. The bar follows one question at a time. Asking another leaves the first one running in OpenCode.
+What you ask runs in the folder of your latest OpenCode session. Tab changes it, and shows it if there wasn't enough room. With nothing typed, the down arrow or the clock at the right lists recent sessions, and choosing one opens it in the terminal. The bar follows one question at a time. Asking another leaves the first one running in OpenCode.
 
 This uses the `opencode` command, so it needs OpenCode 2 and uses its default model and permissions. The bar never reads OpenCode's password.
 
@@ -65,7 +65,7 @@ The calendar turns its months with the arrows, the arrow keys or the mouse wheel
 
 Below it are the notifications Windows collected, grouped by app with the newest first. Click one to go to its app, or its x to dismiss it in Windows too. A crimson dot next to the clock means something arrived since you last looked. Notifications are only read, never saved.
 
-For a new notification the lamp grows into a lit sign for six seconds. Point at it to keep it there and read all of it, click it to go to its app, or click its x to dismiss it. If several arrive at once, the newest three take turns. It never appears under the pointer, or while the box or a menu is open. With **Do not disturb** on, only the dot tells.
+For a new notification the lamp grows into a lit sign for six seconds. Point at it to keep it there and read all of it, click it to go to its app, or click its x to dismiss it. If several arrive at once, the newest three take turns. It never appears under the pointer, or while the launcher or a menu is open. With **Do not disturb** on, only the dot tells.
 
 For this, the bar keeps Windows' own do not disturb on, so notifications make no sound. Windows still shows what it always lets through, such as calls and reminders. Turning do not disturb on or off in Windows changes the bar's switch too. When the bar quits, is killed or you sign out, Windows gets the bar's setting. Only a power cut can leave do not disturb on until the bar runs again. To have Windows' pop-ups back, turn off **Show new notifications in the bar** in Preferences. Apps whose pop-ups are off in Windows don't get one here either.
 
@@ -108,7 +108,7 @@ To use your own icon for any app, put a PNG named after the app, such as `Google
 
 This needs Blood 0.0.22 in `%LOCALAPPDATA%\Programs\Blood`, LLVM 23 in `%LOCALAPPDATA%\Programs\LLVM-23`, and Visual Studio's C++ tools with the Windows SDK. Use `.\dev.ps1` for other Blood commands, such as `.\dev.ps1 check`.
 
-To try the box without using the screen, mouse or keyboard, write a script and run it with `play.exe`. It prints what `say` asks for and saves pictures in the folder. `play.blood` lists the steps.
+To try the launcher without using the screen, mouse or keyboard, write a script and run it with `play.exe`. It prints what `say` asks for and saves pictures in the folder. `play.blood` lists the steps.
 
 ```powershell
 .\dev.ps1 build bar.play.main -o play.exe
@@ -143,8 +143,8 @@ shot request
 | `caption.blood` | The text about the window in use |
 | `glass.blood` | The glass the bar is made of: its light, its rim and corners, its shadow, and the red of the blood |
 | `lamp.blood` | The lamp in the middle of the bar: its light, and how bright it is |
-| `prompt.blood` | The box below the lamp: finding apps, recent sessions and the answer |
-| `talk.blood` | What the box does with a choice or a question |
+| `prompt.blood` | The launcher: finding apps, recent sessions and the answer |
+| `talk.blood` | What the launcher does with a choice or a question |
 | `ask.blood` | Requests to OpenCode, its events, and laying out the answer |
 | `needs.blood` | Permissions and questions from OpenCode: reading, showing and answering them |
 | `quick.blood` | The quick settings panel: volume, brightness and Wi-Fi |
@@ -155,7 +155,7 @@ shot request
 | `notes.c` | Reads and dismisses Windows' notifications, and keeps do not disturb on for the bar |
 | `guard.blood`, `guard.c` | Starts the bar again after a crash, and writes the log |
 | `opencode.c` | Runs the `opencode` command in the background, and opens sessions in the terminal |
-| `panels.c` | What the box and quick settings need from Windows: the app list, the Windows key, brightness, power and Wi-Fi |
+| `panels.c` | What the launcher and quick settings need from Windows: the app list, the Windows key, brightness, power and Wi-Fi |
 | `tray.c` | Tray icons, badges and progress from other apps |
 | `bar_tests.blood` | Tests |
 | `play.blood` | Tries the bar off screen |

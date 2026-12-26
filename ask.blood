@@ -462,7 +462,7 @@ fn stage_label(a: Ask) -> str {
     }
 }
 
-/// The bar shows this question instead of its hint.
+/// The lamp and the launcher draw attention to this question.
 fn wants_look(a: Ask) -> bool { is_live(a) || !a.seen }
 
 // ---------------------------------------------------------------- earlier sessions

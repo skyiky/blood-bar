@@ -67,8 +67,12 @@ fn open_panel(mut s: State, panel: Panel) needs { Win, Native } {
     s.focus_in = 3
     if panel is .Prompt {
         s.prompt.talking = false
+        s.prompt.wide = 0.0
+        s.prompt.deep = 0.0
+        s.prompt.solid_w = 0.0
+        s.prompt.solid_h = 0.0
         clear_prompt(mut s)
-        Native.apps_refresh(launch_px(s).to_u32())
+        Native.apps_refresh(most_px(s).to_u32())
         start_job(JOB_LIST, list_args())
     } else if panel is .Day {
         open_day(mut s)

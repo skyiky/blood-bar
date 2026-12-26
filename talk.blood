@@ -1,8 +1,10 @@
-/// What the box does: opens what was found, asks OpenCode, and sends it answers.
+/// What the launcher does: opens what was found, asks OpenCode, and sends it answers.
 namespace bar
 
-/// Empties the box.
+/// Empties the launcher.
 fn clear_prompt(mut s: State) {
+    s.prompt.picking = false
+    s.prompt.browsing = false
     s.prompt.recent = false
     s.prompt.query = ""
     s.prompt.armed = .None

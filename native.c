@@ -201,6 +201,12 @@ void bar_keep_inside(uint64_t hwnd, int32_t left, int32_t top, int32_t right, in
     SetWindowRgn((HWND)hwnd, CreateRectRgnIndirect(&want), FALSE);
 }
 
+// Undoes that.
+void bar_keep_whole(uint64_t hwnd) {
+    RECT r;
+    if (GetWindowRgnBox((HWND)hwnd, &r) != ERROR) SetWindowRgn((HWND)hwnd, NULL, FALSE);
+}
+
 // ---------------------------------------------------------------- app identity
 
 // The shell's own mapping from a window or shortcut to the ID the taskbar groups by. Undocumented,

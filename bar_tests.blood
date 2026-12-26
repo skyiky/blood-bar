@@ -451,7 +451,118 @@ test "an app's marks stay clear of its icon and of the line that ends the bar" {
     }
 }
 
-test "the lamp has even space above and below, and the box floats below the bar" {
+test "text in the launcher stays in the middle until it fills it" {
+    for w in [0.0f32, 8.0f32, 101.5f32, 300.0f32] {
+        for scale in [1.0f32, 1.5f32, 2.0f32] {
+            let left = field_left(400.0, w, scale)
+            assert std.f32.abs(left + (w + CARET_THICK) / 2.0 - 200.0) <= 0.5 / scale + 0.001
+        }
+    }
+    assert field_left(400.0, 390.0, 1.5) == FIELD_SIDE && field_left(400.0, 900.0, 1.5) == FIELD_SIDE
+}
+
+test "the launcher keeps its width while what it finds changes" {
+    let s = State { screens: [Screen { width: 1920.0 }], panel: .Prompt, prompt: sample_prompt() }
+    s.prompt.apps.push(Launch { id: "A", exe: "", name: "Add or remove programs, features and components" })
+    let _ = grow_prompt(mut s, 0.016)
+    for text in ["a", "ad", "add", "adds", "addssd", "add", "a", ""] {
+        s.prompt.query = text.clone()
+        find_hits(mut s.prompt, s.ask)
+        while grow_prompt(mut s, 0.016) {}
+        assert prompt_now(s).0 == SEARCH_LEAST
+    }
+    // Cut names stay on one line.
+    assert name_cols(SEARCH_LEAST, "").to_f32() * 12.0 * LETTER + ROW_SIDES <= SEARCH_LEAST
+    // In the list, names show in full.
+    s.prompt.query = "ad"
+    find_hits(mut s.prompt, s.ask)
+    s.prompt.browsing = true
+    while grow_prompt(mut s, 0.016) {}
+    assert name_cols(prompt_now(s).0, "") >= 47
+    // Recent sessions do too.
+    s.prompt.browsing = false
+    s.prompt.query = ""
+    s.prompt.recent = true
+    s.prompt.past = [Past { id: "1", title: "Why the build is so slow since yesterday", dir: "D:\\source" }]
+    find_hits(mut s.prompt, s.ask)
+    while grow_prompt(mut s, 0.016) {}
+    assert name_cols(prompt_now(s).0, "D:\\source") >= 40
+}
+
+test "the launcher's corners are round, and all the same" {
+    for tall in [40.0f32, 44.0f32, 52.0f32, 300.0f32] {
+        for y in 0..tall.to_u64() {
+            let down = y.to_f32() + 0.5
+            assert to_outline(50.0, down, tall, 8.0) == std.f32.min(50.0, std.f32.min(down, tall - down))
+            // The outline has no gaps: next to each other, distances are too.
+            for x in 0..40u64 {
+                let side = x.to_f32() + 0.5
+                let d = to_outline(side, down, tall, 8.0)
+                let next = to_outline(side + 1.0, down, tall, 8.0)
+                assert next >= d && next - d < 1.01 && d == to_outline(side, tall - down, tall, 8.0)
+            }
+        }
+        assert to_outline(1.0, 0.5, tall, 8.0) < 0.0 && to_outline(0.5, 20.0, tall, 8.0) == 0.5 && to_outline(40.0, -1.0, tall, 8.0) < 0.0
+    }
+}
+
+/// The red part of a pixel.
+fn red_at(px: Vec<u8>, wide: u64, x: u64, y: u64) -> u8 { px[(y * wide + x) * 4] }
+
+test "the launcher's rim is the bar's, and runs out towards the bottom" {
+    let (h, scale, p) = (300u64, 1.5f32, 1.5f32)
+    let w = sides_w(scale, p)
+    let ((side, right), top) = (draw_sides(w, h, scale, p), draw_top(TOP_W, 34, scale, p))
+    // It's as bright in the middle of the top as below the bar.
+    let bar = Glass { w: 1920, h: 68, cut: cut_of(68.0, 36.0, 30.0), px: std.Vec.filled<u8>(1920 * 68 * 4, 0) }
+    polish(mut bar, [], 2.0, p, 960, 961, 0)
+    for y in 0..6u64 { assert std.f32.abs(top[(y * TOP_W + TOP_W / 2) * 4].to_f32() - bar.px[((67 - y) * 1920 + 960) * 4].to_f32()) <= 5.0 }
+    // No step where the pictures meet.
+    for y in 0..34u64 { assert std.f32.abs(red_at(side, w, w - 1, y).to_f32() - top[y * TOP_W * 4].to_f32()) <= 1.0 }
+    // Down the side it gets darker, and only the thin line is left.
+    assert red_at(side, w, 1, 80) > red_at(side, w, 1, 200) && red_at(side, w, 1, 200) > red_at(side, w, 1, 270) && red_at(side, w, 1, 80) > 46 && red_at(side, w, 1, 270) < 45
+    for y in 0..h { assert right[(y * w + w - 2) * 4] == red_at(side, w, 1, y) }
+}
+
+test "the launcher is only as wide as what's typed" {
+    let s = State { screens: [Screen { width: 1920.0 }], panel: .Prompt, prompt: sample_prompt() }
+    let _ = grow_prompt(mut s, 0.016)
+    let frame = prompt_frame(s)
+    let (x, w) = prompt_at(s, prompt_now(s).0)
+    assert w == SEARCH_LEAST && prompt_now(s).1 == FIELD_H && frame.0 + x + w / 2.0 == 960.0
+    // It widens to both sides, only as far as the text needs, and its window stays where it is.
+    let last = w
+    for n in [10u64, 30u64, 45u64, 60u64, 200u64] {
+        s.prompt.query = std.text.repeat("w", n)
+        let (steps, wide): (u64, f32) = (0, prompt_now(s).0)
+        while grow_prompt(mut s, 0.016) { steps += 1; let now = prompt_now(s).0; assert now >= wide && steps < 20; wide = now }
+        let (left, now) = prompt_at(s, prompt_now(s).0)
+        assert prompt_frame(s) == frame && now >= last && std.f32.abs(frame.0 + left + now / 2.0 - 960.0) <= 0.5 && (now == SEARCH_W || now >= n.to_f32() * FIELD_PT * LETTER + FIELD_ROOM)
+        last = now
+    }
+    assert last == SEARCH_W
+    // With less text it gets narrower again. The folder for a question only takes space that's there anyway.
+    s.prompt.folder = "D:\\source"
+    s.prompt.folders = ["D:\\source", "D:\\notes"]
+    s.prompt.query = "helloworld"
+    find_hits(mut s.prompt, s.ask)
+    while grow_prompt(mut s, 0.016) {}
+    assert s.prompt.hits[0] == .Ask && prompt_now(s).0 == SEARCH_LEAST
+    assert ask_note(s.prompt, true, 10.0).is_empty() && ask_note(s.prompt, true, 110.0) == "in D:\\source"
+    assert ask_note(s.prompt, true, 300.0) == "in D:\\source, Tab to change" && ask_note(s.prompt, false, 300.0).is_empty()
+    // Unless it was asked for with Tab.
+    let narrow = prompt_now(s).0
+    s.prompt.picking = true
+    while grow_prompt(mut s, 0.016) {}
+    let wider = prompt_now(s).0
+    assert wider > narrow && ask_note(s.prompt, false, wider - ROW_SIDES - 12.0 * 12.0 * LETTER) == "in D:\\source"
+    // An answer has lines as long as the full width.
+    s.prompt.talking = true
+    while grow_prompt(mut s, 0.016) {}
+    assert prompt_now(s).0 == SEARCH_W && prompt_at(s, SEARCH_W).0 == 0.0
+}
+
+test "the lamp has even space above and below, and the launcher floats below the bar" {
     for scale in [1.0f32, 1.25f32, 1.5f32, 2.0f32] {
         let h: i64 = MIN_HEIGHT
         while h <= MAX_HEIGHT {
@@ -459,7 +570,7 @@ test "the lamp has even space above and below, and the box floats below the bar"
             let shape = shape_of(s, s.screens[0])
             assert shape.w > shape.h * 8 && shape.h >= 6 && lamp_top(shape) * 2 + shape.h == shape.bar
             let (x, y, w, tall) = panel_frame(s)
-            assert y > whole_h(s.prefs, s.screens[0]) && tall == FIELD_H && x * 2.0 + w == 1920.0
+            assert y > whole_h(s.prefs, s.screens[0]) && tall >= prompt_now(s).1 && x * 2.0 + w == 1920.0
             // The sign has space for its letters, and the bar for the sign.
             assert scaled(s.prefs, SIGN_H) >= text_pt(s.prefs) + 4.0 && scaled(s.prefs, SIGN_H) + 4.0 <= bar_h(s.prefs)
             h += 2
@@ -538,6 +649,11 @@ test "the lamp stays in the middle until the apps need the space" {
         assert left >= apps_end(s) || wide == cell_w(s.prefs)
         let (fx, _, fw, _) = prompt_frame(s)
         assert fw == SEARCH_W && fx >= 0.0 && fx + fw <= 1920.0
+        // It's below the lamp and in its window, wherever that is.
+        let (at, now) = prompt_at(s, prompt_now(s).0)
+        let (lx, lw) = prompt_spot(s, s.screens[0])
+        assert at >= 0.0 && at + now <= fw && fx + at + now <= 1916.0
+        assert std.f32.abs(fx + at + now / 2.0 - lx - lw / 2.0) <= 1.0 || fx + at + now == 1916.0
     }
     assert prompt_spot(s, s.screens[0]).1 == cell_w(s.prefs)
 }

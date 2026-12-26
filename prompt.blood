@@ -1,21 +1,40 @@
-/// The box that floats below the bar while the lamp is on. Type to open an app, or to ask OpenCode something
-/// and read the answer.
+/// The launcher, a text box that floats below the bar while the lamp is on. Type to open an app, or to ask
+/// OpenCode something and read the answer. It's only as wide as what's typed.
 namespace bar
 
-const HINT: str = "Open an app or ask OpenCode"
+/// The text field's name, which isn't drawn.
+const FIELD_NAME: str = "Open an app or ask OpenCode"
 /// The space kept for the lamp in the middle of the bar, which a notification can fill.
 const PROMPT_W: i64 = 520
 const PROMPT_MIN: f32 = 160.0
 const SPOT_MIN: i64 = 320
-/// The box's width, the height of its text field and the size of the letters there.
+/// The most and the least it's wide, the height of its text field and the size of the letters there.
 const SEARCH_W: f32 = 600.0
-const FIELD_H: f32 = 48.0
-const FIELD_PT: f32 = 15.0
+const SEARCH_LEAST: f32 = 200.0
+const FIELD_H: f32 = 40.0
+const FIELD_PT: f32 = 14.0
+/// The space next to the text, on both sides together. One more letter fits before it has to grow.
+const FIELD_ROOM: f32 = 44.0
+/// The least there is on each side.
+const FIELD_SIDE: f32 = 10.0
+/// How fast it changes its size: at this rate per second.
+const GROW_RATE: f32 = 26.0
 /// How far it floats below the bar.
 const FLOAT_GAP: f32 = 12.0
-/// The same as Windows gives the box's window.
+/// How high its window is at least. That's enough for most lists.
+const PROMPT_DEEP: f32 = 320.0
+/// The radius of its corners.
 const PROMPT_RADIUS: f32 = 8.0
-/// Room for the caret before the hint.
+const PROMPT_FILL: u32 = 0x0e0e10
+const PROMPT_LINE: u32 = 0x2a2a2e
+/// How bright the rim is at both ends of the top, compared to its middle. That's the same on the bar.
+const RIM_ENDS: f32 = 0.66
+/// How much of the light from above the sides get.
+const RIM_SIDES: f32 = 0.47
+/// How wide the picture of the top is before it's stretched, in pixels.
+const TOP_W: u64 = 256
+/// How thick the caret is, and its distance to the hint.
+const CARET_THICK: f32 = 2.0
 const CARET_W: f32 = 4.0
 const APPS_SHOWN: u64 = 6
 const PAST_SHOWN: u64 = 6
@@ -29,8 +48,11 @@ const QUESTION_WAIT: u64 = 7
 const LAUNCH_ICON: f32 = 18.0
 /// How far to scroll per line, in points. A wheel notch is 24.
 const SCROLL_STEP: f32 = 8.0
-/// Letters in a row of the panel, next to its icon.
+/// Letters in a row at full width.
 const ROW_COLS: u64 = 75
+/// What a row needs besides its letters, and the size of those of its note.
+const ROW_SIDES: f32 = 62.0
+const NOTE_PT: f32 = 11.0
 
 /// An installed app. `uses` is how much it's opened, counting recent weeks more.
 struct Launch {
@@ -46,6 +68,19 @@ struct Launch {
 
 /// Something the panel can do. The numbers are positions in `Prompt.apps` and `Prompt.past`.
 @derive(Copy, Eq) enum Hit { App(u64), Power(Power), Ask, Files, Web, Current, Past(u64) }
+
+/// The pictures of the launcher's left and right side, and of the upper end between them, which is stretched. Sizes
+/// are in pixels, and `p` is the size of a point for a bar at full size.
+struct Sides {
+    left: ui.ImageId = ui.ImageId.none()
+    right: ui.ImageId = ui.ImageId.none()
+    top: ui.ImageId = ui.ImageId.none()
+    w: u64 = 0
+    h: u64 = 0
+    top_h: u64 = 0
+    scale: f32 = 0.0
+    p: f32 = 0.0
+}
 
 struct Prompt {
     apps: Vec<Launch> = []
@@ -63,7 +98,21 @@ struct Prompt {
     /// Where questions can be asked, and the one picked.
     folders: Vec<str> = []
     folder: str = ""
-    /// The lamp's light on the box.
+    /// Its width and height now, on their way to `prompt_size`. Without any it opens at that size.
+    wide: f32 = 0.0
+    tall: f32 = 0.0
+    /// The most it has been high since it opened.
+    deep: f32 = 0.0
+    /// The width and height that take clicks. They only shrink once it's done shrinking, because Windows cuts off
+    /// the window there, before what's in it is drawn smaller.
+    solid_w: f32 = 0.0
+    solid_h: f32 = 0.0
+    /// Tab was pressed, so the folder shows even if the launcher has to grow for it.
+    picking: bool = false
+    /// The arrow keys went into the list, so its names show in full until more is typed.
+    browsing: bool = false
+    sides: Sides = Sides {}
+    /// The lamp's light on it.
     light: ui.ImageId = ui.ImageId.none()
     /// Shows the answer instead of the list. What's typed is then a reply.
     talking: bool = false
@@ -256,7 +305,7 @@ fn hit_label(p: Prompt, a: Ask, h: Hit) -> str {
 /// Said at the end of a row.
 fn hit_note(p: Prompt, a: Ask, h: Hit) -> str {
     match h {
-        .Ask => if p.folder.is_empty() { "" } else if p.folders.len() > 1 { "in ${folder_label(p.folder)}, Tab to change" } else { "in ${folder_label(p.folder)}" }
+        .Ask => if p.picking && !p.folder.is_empty() { "in ${folder_label(p.folder)}" } else { "" }
         .Current => stage_label(a)
         .Past(i) => folder_label(p.past[i].dir)
         _ => ""
@@ -280,14 +329,77 @@ fn prompt_spot(s: State, c: Screen) -> (f32, f32) {
     (std.f32.floor(std.num.clamp((c.width - w) / 2.0, left, right - w)), w)
 }
 
-/// The box's left and top edge, width and height: below the lamp, without touching the bar.
+fn note_w(note: str) -> f32 { if note.is_empty() { 0.0 } else { 22.0 + letters(note).to_f32() * NOTE_PT * LETTER } }
+
+/// How many letters of a name fit before its note, in a list `w` wide. One too many would start a second line.
+fn name_cols(w: f32, note: str) -> u64 { (std.f32.max(0.0, w - ROW_SIDES - note_w(note)) / (12.0 * LETTER) + 0.01).to_u64() }
+
+/// The width the list gets. What's found changes with every letter, so while typing it takes the space there is,
+/// and only the folder can need more.
+fn hits_w(p: Prompt, a: Ask) -> f32 {
+    let w: f32 = 0.0
+    let all = p.browsing || p.query.trim().is_empty()
+    for h in p.hits { if all || h == .Ask && p.picking { w = std.f32.max(w, ROW_SIDES + letters(hit_label(p, a, h)).to_f32() * 12.0 * LETTER + note_w(hit_note(p, a, h))) } }
+    w
+}
+
+/// What's said about asking OpenCode, with `room` points for it. It's worth showing, but not worth a wider list.
+fn ask_note(p: Prompt, on: bool, room: f32) -> str {
+    let short = "in ${folder_label(p.folder)}"
+    if p.folder.is_empty() || !(on || p.picking) { return "" }
+    if p.folders.len() > 1 { let long = "$short, Tab to change"; if note_w(long) <= room { return long } }
+    if note_w(short) <= room { short } else { "" }
+}
+
+/// The width and height for what's in it. An answer takes the full width, because its lines are already
+/// broken for that.
+fn prompt_size(s: State) -> (f32, f32) {
+    let p = s.prompt
+    let typed = letters(p.query).to_f32() * FIELD_PT * LETTER + FIELD_ROOM
+    let w = if p.talking { SEARCH_W } else { std.f32.max(SEARCH_LEAST, std.f32.max(typed, hits_w(p, s.ask))) }
+    (std.f32.ceil(std.f32.min(w, prompt_most(s))), FIELD_H + prompt_body(s))
+}
+
+fn prompt_most(s: State) -> f32 { std.f32.min(SEARCH_W, s.screens[s.at].width - 8.0) }
+
+/// Moves its size on by `dt` seconds. True if it changed.
+fn grow_prompt(mut s: State, dt: f32) -> bool {
+    if !(s.panel is .Prompt) { return false }
+    let (w, h) = prompt_size(s)
+    s.prompt.deep = std.f32.max(s.prompt.deep, h)
+    if s.prompt.wide == w && s.prompt.tall == h { s.prompt.solid_w = w; s.prompt.solid_h = h; return false }
+    s.prompt.solid_w = std.f32.max(s.prompt.solid_w, w)
+    s.prompt.solid_h = std.f32.max(s.prompt.solid_h, h)
+    let left = if s.prompt.wide == 0.0 { 0.0 } else { std.f32.exp(0.0 - GROW_RATE * dt) }
+    s.prompt.wide = grown_to(s.prompt.wide, w, left)
+    s.prompt.tall = grown_to(s.prompt.tall, h, left)
+    true
+}
+
+fn grown_to(x: f32, to: f32, left: f32) -> f32 { if std.f32.abs(x - to) * left < 0.4 { to } else { to + (x - to) * left } }
+
+/// Its window's left and top edge, width and height. That's clear, and as large as the launcher gets, because a
+/// window that changes its size with every letter isn't smooth.
 fn prompt_frame(s: State) -> (f32, f32, f32, f32) {
     let c = s.screens[s.at]
     let (x, w) = prompt_spot(s, c)
-    let wide = std.f32.min(SEARCH_W, c.width - 8.0)
+    let wide = prompt_most(s)
     let left = std.f32.round(std.num.clamp(x + (w - wide) / 2.0, 4.0, c.width - wide - 4.0))
-    (c.left + left, c.top + whole_h(s.prefs, c) + FLOAT_GAP, wide, FIELD_H + prompt_body(s))
+    (c.left + left, c.top + whole_h(s.prefs, c) + FLOAT_GAP, wide, whole_pt(std.f32.max(PROMPT_DEEP, std.f32.max(s.prompt.deep, prompt_size(s).1))))
 }
+
+/// The launcher in its window, at this width: its left edge and its width, on whole pixels. It's below the
+/// lamp and grows to both sides, unless the screen ends there.
+fn prompt_at(s: State, wide: f32) -> (f32, f32) {
+    let c = s.screens[s.at]
+    let (x, w) = prompt_spot(s, c)
+    let from = std.num.clamp(x + (w - wide) / 2.0, 4.0, c.width - wide - 4.0) - (prompt_frame(s).0 - c.left)
+    let left = std.f32.round(from * c.scale) / c.scale
+    (left, std.f32.round((from + wide) * c.scale) / c.scale - left)
+}
+
+/// Its size now.
+fn prompt_now(s: State) -> (f32, f32) { if s.prompt.wide == 0.0 { prompt_size(s) } else { (s.prompt.wide, s.prompt.tall) } }
 /// Letters across the answer.
 fn reply_cols() -> u64 { ((SEARCH_W - POPUP_PAD * 2.0 - 30.0) / (12.0 * LETTER)).to_u64() }
 
@@ -320,9 +432,130 @@ fn note_of_ask(a: Ask) -> str {
 
 fn note_lines(a: Ask) -> Vec<Line> { lay_out(note_of_ask(a), reply_cols()) }
 
-fn prompt_id() -> ui.Id { ui.key("panel").child("content").child("search").child("box").child("q") }
+fn prompt_id() -> ui.Id { ui.key("panel").child("launcher").child("content").child("search").child("box").child("q") }
+
+// ---------------------------------------------------------------- its shape
+
+/// The distance to the launcher's outline, below 0 outside of it. `side` is the distance to its nearer side, `down`
+/// the one to its top, and it's `tall` high.
+fn to_outline(side: f32, down: f32, tall: f32, round: f32) -> f32 {
+    let end = std.f32.min(down, tall - down)
+    let (dx, dy) = (round - side, round - end)
+    if dx > 0.0 && dy > 0.0 { round - std.f32.sqrt(dx * dx + dy * dy) } else { std.f32.min(side, end) }
+}
+
+/// How much the outline faces up close to a point, from 0 to 1.
+fn faces_up(side: f32, down: f32, round: f32) -> f32 {
+    let (dx, dy) = (round - side, round - down)
+    if dx > 0.0 && dy > 0.0 { return dy / std.f32.sqrt(dx * dx + dy * dy) }
+    if down < side { 1.0 } else { 0.0 }
+}
+
+/// How far the rim's light reaches in, and how wide the pictures of the sides are for that, in pixels.
+fn rim_reach(p: f32) -> f32 { p * 8.0 }
+fn sides_w(scale: f32, p: f32) -> u64 { std.f32.max(PROMPT_RADIUS * scale, rim_reach(p)).to_u64() + 2 }
+
+/// How thick its line is, in whole pixels.
+fn line_px(scale: f32) -> f32 { std.f32.max(1.0, std.f32.floor(scale)) }
+
+/// The bar's glass upside down, `down` pixels from the top.
+fn top_light(down: f32, p: f32) -> f32 { let near = std.f32.max(0.0, 1.0 - down / (REACH_UP * p)); 0.15 * near * near }
+
+/// How bright the rim is, compared to the one along the top: `face` is how much the outline faces up there. It
+/// runs down the sides and ends at the bottom.
+fn rim_level(face: f32, down: f32, tall: f32) -> f32 {
+    let t = std.num.clamp(down / tall, 0.0, 1.0)
+    std.f32.sqrt(std.f32.max(face, RIM_SIDES)) * (1.0 - t * t)
+}
+
+/// Sets a pixel to the launcher's color with light `l` on it, where `line` is how much of the thin line is there.
+fn lay_plate(mut px: Vec<u8>, at: u64, l: f32, line: f32, cover: f32) {
+    let full = [228.0f32, 233.0f32, 245.0f32]
+    for part in 0..3u64 {
+        let shift = 16 - part.to_u32() * 8
+        let dark = ((PROMPT_FILL >> shift) & 255).to_f32()
+        let thin = mix(dark, ((PROMPT_LINE >> shift) & 255).to_f32(), line)
+        px[at + part] = std.f32.round(std.f32.min(255.0, std.f32.max(thin, dark + l * full[part]))).to_u32().to_u8()
+    }
+    px[at + 3] = std.f32.round(cover * 255.0).to_u32().to_u8()
+}
+
+/// Draws the left and the right side.
+fn draw_sides(w: u64, h: u64, scale: f32, p: f32) -> (Vec<u8>, Vec<u8>) {
+    let (left, right) = (std.Vec.filled<u8>(w * h * 4, 0), std.Vec.filled<u8>(w * h * 4, 0))
+    let (tall, line, round) = (h.to_f32(), line_px(scale), PROMPT_RADIUS * scale)
+    for y in 0..h {
+        let down = y.to_f32() + 0.5
+        let light = top_light(down, p)
+        for x in 0..w {
+            let side = x.to_f32() + 0.5
+            let at = (y * w + x) * 4
+            let d = to_outline(side, down, tall, round)
+            let l = light
+            if d < rim_reach(p) { l += rim(std.f32.max(0.0, d), p) * RIM_ENDS * rim_level(faces_up(side, down, round), down, tall) }
+            lay_plate(mut left, at, l, 1.0 - std.num.clamp(d - line + 0.5, 0.0, 1.0), std.num.clamp(d + 0.5, 0.0, 1.0))
+            let other = (y * w + w - 1 - x) * 4
+            for k in 0..4u64 { right[other + k] = left[at + k] }
+        }
+    }
+    (left, right)
+}
+
+/// Draws the upper end between the sides. Like on the bar, the rim is brightest in the middle.
+fn draw_top(w: u64, h: u64, scale: f32, p: f32) -> Vec<u8> {
+    let px = std.Vec.filled<u8>(w * h * 4, 0)
+    let least = bump(0.0, 0.5, 0.3)
+    for y in 0..h {
+        let down = y.to_f32() + 0.5
+        for x in 0..w {
+            let shine = (bump((x.to_f32() + 0.5) / w.to_f32(), 0.5, 0.3) - least) / (1.0 - least)
+            lay_plate(mut px, (y * w + x) * 4, top_light(down, p) + rim(down, p) * mix(RIM_ENDS, 1.0, std.f32.max(0.0, shine)), 1.0 - std.num.clamp(down - line_px(scale) + 0.5, 0.0, 1.0), 1.0)
+        }
+    }
+    px
+}
+
+/// Draws the sides again if the height changed. Returns whether there are new pictures.
+fn refresh_sides(mut s: State, mut win: ui.Window) -> bool needs { ui.WindowHost } {
+    let c = s.screens[s.at]
+    let (scale, p) = (c.scale, basin_of(s.prefs, c).k * c.scale)
+    let h = std.f32.round(prompt_now(s).1 * scale).to_u64()
+    let old = s.prompt.sides
+    let same = old.scale == scale && old.p == p
+    if old.h == h && same { return false }
+    let w = sides_w(scale, p)
+    let top_h = (REACH_UP * p).to_u64() + 1
+    let (left, right) = draw_sides(w, h, scale, p)
+    s.prompt.sides = Sides {
+        left: win.replace_image(old.left, left, w, h)
+        right: win.replace_image(old.right, right, w, h)
+        top: if same { old.top } else { win.replace_image(old.top, draw_top(TOP_W, top_h, scale, p), TOP_W, top_h) }
+        w, h, top_h, scale, p
+    }
+    true
+}
 
 // ---------------------------------------------------------------- drawing
+
+/// The launcher itself, `w` points wide, behind what's in it.
+fn draw_plate(p: Prompt, w: f32, mut v: ui.View<Msg>) {
+    let at = p.sides
+    if at.left.is_none() { return }
+    let size = ui.Size { w: at.w.to_f32() / at.scale, h: at.h.to_f32() / at.scale }
+    let line = line_px(at.scale) / at.scale
+    let fill = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(PROMPT_FILL, 1.0)), corners: .Sharp })
+    let edge = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(PROMPT_LINE, 1.0)), corners: .Sharp })
+    v.row("plate", ui.Box { h: .Fixed(size.h) }) { mut v =>
+        v.image("left", size, at.left)
+        v.col("middle", ui.Box { w: .Fixed(w - size.w * 2.0), h: .Fill }) { mut v =>
+            let top = ui.Size { w: w - size.w * 2.0, h: at.top_h.to_f32() / at.scale }
+            v.image("top", top, at.top)
+            v.rect("fill", ui.Box { h: .Fixed(size.h - top.h - line), style: fill })
+            v.rect("bottom", ui.Box { h: .Fixed(line), style: edge })
+        }
+        v.image("right", size, at.right)
+    }
+}
 
 fn draw_rule(key: str, h: f32, mut v: ui.View<Msg>) {
     let rule = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x262626, 1.0)) })
@@ -344,23 +577,24 @@ fn draw_hit_icon(p: Prompt, a: Ask, h: Hit, mut v: ui.View<Msg>) {
     }
 }
 
-fn draw_hits(p: Prompt, a: Ask, mut v: ui.View<Msg>) {
+/// The list, for a launcher that's `w` wide.
+fn draw_hits(p: Prompt, a: Ask, w: f32, mut v: ui.View<Msg>) {
     let plain = v.style(ui.Style {})
     let chosen = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x1c1c20, 1.0)), corners: .Rounded, radius: 4.0 })
     let label = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0xc8c8cc, 1.0)), font: mono() })
     let bright = v.style(ui.Style { color: .Some(white()), font: mono() })
-    let faint = v.style(ui.Style { color: .Some(quiet()), font: ui.Font.sized(11.0, ui.FACE_MONO) })
+    let faint = v.style(ui.Style { color: .Some(quiet()), font: ui.Font.sized(NOTE_PT, ui.FACE_MONO) })
     if has_heading(p) {
         v.row("heading", ui.Box { h: .Fixed(ROW_H), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v => v.text("label", "Recent sessions", faint) }
     }
     for k in 0..p.hits.len() {
         let on = p.at is .Some(x) && x == k
-        let note = hit_note(p, a, p.hits[k])
+        let name_w = letters(hit_label(p, a, p.hits[k])).to_f32() * 12.0 * LETTER
+        let note = if p.hits[k] is .Ask { ask_note(p, on, w - ROW_SIDES - name_w) } else { hit_note(p, a, p.hits[k]) }
         v.row_ix(k, ui.Box { h: .Fixed(ROW_H), align: .Center, gap: 10.0, pad: ui.Insets.xy(10.0, 0.0), style: if on { chosen } else { plain } }) { mut v =>
             draw_hit_icon(p, a, p.hits[k], mut v)
-            v.text("name", clip(hit_label(p, a, p.hits[k]), ROW_COLS - 2 - letters(note)), if on { bright } else { label })
-            v.space()
-            if !note.is_empty() { v.text("note", note, faint) }
+            v.text("name", clip(hit_label(p, a, p.hits[k]), name_cols(w, note)), if on { bright } else { label })
+            if !note.is_empty() { v.space(); v.text("note", note, faint) }
         }
         v.on_click(.TakeHit(k))
         // Choosing by pointer and by keyboard are the same thing, so there's only ever one highlight.
@@ -392,7 +626,7 @@ fn draw_action(key: str, label: str, move msg: Msg, mut v: ui.View<Msg>) {
 /// The question, the answer so far, and what can be done with it.
 fn draw_talk(p: Prompt, a: Ask, mut v: ui.View<Msg>) {
     let faint = v.style(ui.Style { color: .Some(quiet()), font: mono() })
-    let place = v.style(ui.Style { color: .Some(quiet()), font: ui.Font.sized(11.0, ui.FACE_MONO) })
+    let place = v.style(ui.Style { color: .Some(quiet()), font: ui.Font.sized(NOTE_PT, ui.FACE_MONO) })
     let thumb = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x3a3a40, 1.0)), corners: .Sharp })
     v.row("question", ui.Box { h: .Fixed(ROW_H), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v => v.text("text", clip(a.question, reply_cols()), faint) }
     let (lines, _) = talk_lines(a)
@@ -443,6 +677,10 @@ fn talk_hint(a: Ask) -> str {
     if f.placeholder.is_empty() { "Type your answer" } else { one_line(f.placeholder) }
 }
 
+/// The space before `w` points of text that keeps it, and the caret after it, in the middle of `room` points.
+/// Longer text fills the room from the left.
+fn field_left(room: f32, w: f32, scale: f32) -> f32 { std.f32.max(FIELD_SIDE, std.f32.round((room - w - CARET_THICK) / 2.0 * scale) / scale) }
+
 fn draw_prompt_panel(s: State, mut v: ui.View<Msg>) {
     let p = s.prompt
     let none = ui.Mods {}
@@ -454,28 +692,40 @@ fn draw_prompt_panel(s: State, mut v: ui.View<Msg>) {
     v.key(.Down, none, .Step(1))
     v.key(.PageUp, none, .Step(-(REPLY_ROWS.to_i64() - 2)))
     v.key(.PageDown, none, .Step(REPLY_ROWS.to_i64() - 2))
-    // The field paints its own hint right under the caret, so that one is clear and another is drawn.
-    let clear = ui.Color.from_rgb(0x0e0e10, 0.0)
+    // The field paints its own name while it's empty, so that's clear. A hint is drawn next to the caret instead.
+    let clear = ui.Color.from_rgb(PROMPT_FILL, 0.0)
+    // Blood draws the caret on the field's background, and under the pictures behind it if that's left out.
+    let back = ui.Color.from_rgb(PROMPT_FILL, 0.002)
     let font = ui.Font.sized(FIELD_PT, ui.FACE_MONO)
-    let field = v.style(ui.Style { color: .Some(if p.query.is_empty() { clear } else { white() }), bg: .Some(clear), caret_ink: .Some(white()), font, corners: .Sharp, pad: ui.Insets.xy(0.0, 0.0) })
     let faint = v.style(ui.Style { color: .Some(quiet()), font })
-    let hint = if p.talking { talk_hint(s.ask) } else { HINT }
+    let name = if p.talking { talk_hint(s.ask) } else { FIELD_NAME }
+    // Only a question from OpenCode needs words, because it decides what typing does.
+    let asked = p.talking && need_at(s.ask) is .Some(_) && p.query.is_empty()
     let tall = FIELD_PT + 7.0
-    // The text starts right above the icons in the list.
-    let side = POPUP_PAD + 10.0
-    v.row("search", ui.Box { h: .Fixed(FIELD_H), align: .Center, pad: ui.Insets { left: side - CARET_W, top: 0.0, right: POPUP_PAD, bottom: 0.0 } }) { mut v =>
+    let button_w = FIELD_H - POPUP_PAD * 2.0
+    let has_button = !p.talking && p.query.is_empty() && !p.past.is_empty()
+    let room = prompt_at(s, prompt_now(s).0).1 - POPUP_PAD * 2.0 - if has_button { button_w * 2.0 } else { 0.0 }
+    let shown_w = letters(if asked { name } else { p.query }).to_f32() * FIELD_PT * LETTER + if asked { CARET_W } else { 0.0 }
+    let left = field_left(room, shown_w, s.screens[s.at].scale)
+    let field = v.style(ui.Style { color: .Some(if p.query.is_empty() { clear } else { white() }), bg: .Some(back), caret_ink: .Some(white()), font, corners: .Sharp, pad: ui.Insets { left, top: 0.0, right: FIELD_SIDE, bottom: 0.0 } })
+    v.row("search", ui.Box { h: .Fixed(FIELD_H), align: .Center, pad: ui.Insets.xy(POPUP_PAD, 0.0) }) { mut v =>
+        // As wide as the button on the other side, so the middle stays the middle.
+        if has_button { v.spacer("even", .Fixed(button_w), .Fixed(1.0)) }
         v.stack("box", ui.Box { w: .Fill, h: .Fixed(tall) }) { mut v =>
-            v.row("hint", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(CARET_W, 0.0) }) { mut v => if p.query.is_empty() { v.text("text", hint, faint) } }
-            v.field("q", hint, p.query, ui.FieldSpec { h: .Fixed(tall), style: field }) { move text => .Query(move text) }
+            v.row("hint", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: left + CARET_W, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => if asked { v.text("text", name, faint) } }
+            v.field("q", name, p.query, ui.FieldSpec { h: .Fixed(tall), style: field }) { move text => .Query(move text) }
         }
-        if !p.talking && p.query.is_empty() && !p.past.is_empty() {
+        if has_button {
             let button = v.style(ui.Style { hover_bg: .Some(ui.Color.from_rgb(0x1c1c20, 1.0)), corners: .Rounded, radius: 6.0 })
             let glyph = v.style(ui.Style { color: .Some(if p.recent { white() } else { ui.Color.from_rgb(0x6a6a70, 1.0) }), hover_color: .Some(white()), inherit_hover: true, font: ui.Font.sized(14.0, GLYPHS) })
-            v.row("recent", ui.Box { w: .Fixed(FIELD_H - POPUP_PAD * 2.0), h: .Fixed(FIELD_H - POPUP_PAD * 2.0), align: .Center, justify: .Center, style: button }) { mut v => v.text("g", "\u{E81C}", glyph) }
+            v.row("recent", ui.Box { w: .Fixed(button_w), h: .Fixed(button_w), align: .Center, justify: .Center, style: button }) { mut v => v.text("g", "\u{E81C}", glyph) }
             v.on_click(.Recent)
         }
     }
     if !p.talking && p.hits.is_empty() { return }
-    draw_rule("under", 1.0, mut v)
-    v.col("body", ui.Box { h: .Fill, pad: ui.Insets.all(POPUP_PAD) }) { mut v => if p.talking { draw_talk(p, s.ask, mut v) } else { draw_hits(p, s.ask, mut v) } }
+    // Before that much is open, the line would stick out of the round corners.
+    if prompt_now(s).1 > FIELD_H + PROMPT_RADIUS + 1.0 { draw_rule("under", 1.0, mut v) } else { v.spacer("under", .Fixed(1.0), .Fixed(1.0)) }
+    // While it still grows, what's in there is as wide as it will be, and cut off. Otherwise lines would break.
+    let body_w = std.f32.max(prompt_at(s, prompt_now(s).0).1, prompt_size(s).0)
+    v.col("body", ui.Box { w: .Fixed(body_w), h: .Fill, pad: ui.Insets.all(POPUP_PAD) }) { mut v => if p.talking { draw_talk(p, s.ask, mut v) } else { draw_hits(p, s.ask, prompt_size(s).0, mut v) } }
 }
