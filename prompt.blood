@@ -147,7 +147,7 @@ fn parse_launches(text: str) -> Vec<Launch> {
 fn order_of_ints(a: i64, b: i64) -> std.Ordering { if a < b { .Less } else if a > b { .Greater } else { .Equal } }
 
 /// How well a name answers what was typed. 0 is not at all. The start of any word counts the same, so
-/// the app opened most comes first.
+/// the app opened most comes first, and after those the names that start with it.
 fn match_of(name: str, query: str) -> i64 {
     let low = std.text.ascii_lower_str(name)
     let want = std.text.ascii_lower_str(query.trim())
@@ -172,13 +172,14 @@ fn find_hits(mut p: Prompt, a: Ask) {
         for i in 0..p.past.len() { if p.past[i].id != a.id && p.hits.len() < PAST_SHOWN { p.hits.push(.Past(i)) } }
         return
     }
-    let order: Vec<(i64, i64, u64)> = []
+    let want = std.text.ascii_lower_str(p.query.trim())
+    let order: Vec<(i64, i64, i64, u64)> = []
     for i in 0..p.apps.len() {
         let m = match_of(p.apps[i].name, p.query)
-        if m > 0 { order.push((m, p.apps[i].uses, i)) }
+        if m > 0 { order.push((m, p.apps[i].uses, if std.text.ascii_lower_str(p.apps[i].name).starts_with(want) { 1 } else { 0 }, i)) }
     }
-    order.sort_by { a, b => if a.0 != b.0 { order_of_ints(b.0, a.0) } else if a.1 != b.1 { order_of_ints(b.1, a.1) } else { order_of_ints(a.2.to_i64(), b.2.to_i64()) } }
-    for k in 0..std.num.min(order.len(), APPS_SHOWN) { p.hits.push(.App(order[k].2)) }
+    order.sort_by { a, b => if a.0 != b.0 { order_of_ints(b.0, a.0) } else if a.1 != b.1 { order_of_ints(b.1, a.1) } else if a.2 != b.2 { order_of_ints(b.2, a.2) } else { order_of_ints(a.3.to_i64(), b.3.to_i64()) } }
+    for k in 0..std.num.min(order.len(), APPS_SHOWN) { p.hits.push(.App(order[k].3)) }
     let powers: Vec<Power> = [.Lock, .Sleep, .Restart, .ShutDown]
     for it in powers { if p.query.trim().len() > 1 && match_of(power_label(it, false), p.query) == 3 { p.hits.push(.Power(it)) } }
     p.hits.push(.Ask)

@@ -34,7 +34,7 @@ Every screen has a bar with all apps, whichever screen their windows are on. It 
 
 The lamp in the middle is dark until you click it or press the Windows key. Then it lights up, and the launcher appears below the bar: a text box that opens apps and asks OpenCode. It has the bar's lit rim, along the top. It's only as wide as what you type. Longer names in the list are cut off until you go there with the arrow keys. An answer takes its full width.
 
-Type an app's name, a word in it or its initials, and press Enter to open it. When no app matches, Enter asks OpenCode instead. Ctrl+Enter always asks. The list also searches your files and the web, and typing `lock`, `sleep`, `restart` or `shut down` does that. The last two need a second Enter.
+Type an app's name, a word in it or its initials, and press Enter to open it. Apps you open often come first, then names that start with what you typed. When no app matches, Enter asks OpenCode instead. Ctrl+Enter always asks. The list also searches your files and the web, and typing `lock`, `sleep`, `restart` or `shut down` does that. The last two need a second Enter.
 
 The answer appears under the text as it's written. Type again to reply, or press Enter with nothing typed to continue in the terminal. You can close the launcher while OpenCode works, and the lamp tells how it's going:
 

@@ -280,6 +280,13 @@ test "typing finds the best app first, by name, word or initials" {
     assert url_text("tax & caf\u{E9}") == "tax%20%26%20caf%C3%A9"
 }
 
+test "names that start with what was typed come before others, but after apps that are used" {
+    let p = Prompt { apps: parse_launches("A\t\t0\tAgent Settings\nB\t\t0\tSettings\nC\t\t0\tWSL Settings\nD\t\t0\tCodeFlow\nE\t\t500\tVisual Studio Code\n") }
+    assert typed(mut p, "set") == "Settings" && typed(mut p, " SET ") == "Settings"
+    assert hit_label(p, Ask {}, p.hits[1]) == "Agent Settings" && hit_label(p, Ask {}, p.hits[2]) == "WSL Settings"
+    assert typed(mut p, "code") == "Visual Studio Code" && hit_label(p, Ask {}, p.hits[1]) == "CodeFlow"
+}
+
 test "with no matching app, Enter asks OpenCode" {
     let p = sample_prompt()
     for text in ["why is my build slow?", "hi", "explain chrome tabs", " tax & notes "] { assert typed(mut p, text) == "Ask OpenCode" }
