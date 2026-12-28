@@ -1,6 +1,6 @@
 # Blood Bar
 
-A flat taskbar for the top of every screen, written in Blood, where each app is a small creature. The lamp in the middle opens apps and asks OpenCode. The Windows taskbar is hidden while the bar runs.
+A flat taskbar for any edge of the screen, written in Blood, where each app is a small creature. The lamp in the middle opens apps and asks OpenCode. The Windows taskbar is hidden while the bar runs.
 
 | Do this | To |
 | --- | --- |
@@ -24,7 +24,23 @@ A crimson mark is the active app. A dark red button wants attention. A button th
 
 The window title is off at first. Turned on in the preferences, it's next to the apps: what the window in use shows, such as a page or a file, and then where it belongs. The app's name is left out, as its creature already tells. A crimson dot means unsaved changes.
 
-The bar is one piece of dark glass that gets lighter towards the bottom and ends in a lit rim. A small gap with a soft shadow separates it from the windows below. Its sides lean in from the corners of the screen to the rounded lower corners. While a window is maximized they close: they straighten until the bar fills the corners, and the gap turns into a thin black line, so the desktop doesn't show through. Afterwards both go back. Blood that lands there shines through in red until it dries.
+The bar is one piece of dark glass that gets lighter towards the windows and ends in a lit rim. A small gap with a soft shadow separates it from them. Its ends lean in from the corners of the screen to the rounded corners of the rim. While a window is maximized they close: they straighten until the bar fills the corners, and the gap turns into a thin black line, so the desktop doesn't show through. Afterwards both go back. Blood that lands there shines through in red until it dries.
+
+## The edge of the screen
+
+The bar is at the top at first. **Position** in Preferences moves it to the bottom, the left or the right, on every screen. Everything turns with it: the rim faces the windows, and menus and panels open next to the bar.
+
+At the bottom, the launcher opens above the bar and grows upwards. Its text field stays next to the lamp, with the best match right above it, so the up arrow goes through the list and opens recent sessions.
+
+The left and right bar run down the screen and are as wide as the top one is high. That's too narrow for some things:
+
+- The window title isn't shown.
+- The clock has the time above the month and day, without the year.
+- The volume's percentage takes the place of its symbol while you change it.
+- A new notification doesn't write on the lamp. The lamp lights up and a card opens next to it.
+- Blood runs down the bar and off its end.
+
+If the Windows taskbar doesn't hide automatically, Windows keeps its space free even while the bar hides it. The bar then sits above that space at the bottom, and ends there at the left and right. Turn on **Automatically hide the taskbar** in Windows' settings to avoid that.
 
 ## Several screens
 
@@ -32,9 +48,9 @@ Every screen has a bar with all apps, whichever screen their windows are on. It 
 
 ## The lamp and the launcher
 
-The lamp in the middle is dark until you click it or press the Windows key. Then it lights up, and the launcher appears below the bar: a text box that opens apps and asks OpenCode. It has the bar's lit rim, along the top. It's only as wide as what you type. Longer names in the list are cut off until you go there with the arrow keys. An answer takes its full width.
+The lamp in the middle is dark until you click it or press the Windows key. Then it lights up, and the launcher appears next to the bar: a text box that opens apps and asks OpenCode. It has the bar's lit rim, on the side of the text field. It's only as wide as what you type. Longer names in the list are cut off until you go there with the arrow keys. An answer takes its full width.
 
-Type an app's name, a word in it or its initials, and press Enter to open it. Apps you open often come first, then names that start with what you typed. When no app matches, Enter asks OpenCode instead. Ctrl+Enter always asks. The list also searches your files and the web, and typing `lock`, `sleep`, `restart` or `shut down` does that. The last two need a second Enter.
+Type an app's name, a word in it or its initials, and press Enter to open it. Apps you open often come first, then names that start with what you typed. When no app matches, Enter asks OpenCode instead. Ctrl+Enter always asks. The list also searches your files and the web, and typing `lock`, `sleep`, `hibernate`, `restart` or `shut down` does that. The last two need a second Enter. `hibernate` is only there if it's turned on in Windows.
 
 The answer appears under the text as it's written. Type again to reply, or press Enter with nothing typed to continue in the terminal. You can close the launcher while OpenCode works, and the lamp tells how it's going:
 
@@ -77,7 +93,7 @@ The bar hides it but keeps it running, because tray icons, badges and notificati
 
 ## Preferences
 
-Right-click an empty part of the bar and choose **Preferences**. Drag anywhere on a slider, or scroll over it. **Size** scales the whole bar together: its height, icons, text and badges. **Spacing** is the room between icons. The bar changes as you drag, and other windows move to fit when you let go. The proportions are in `prefs.blood`, where 100% is a bar 42 points high, plus 3 for its rim, with 30 point icons and 13 point text. The switches cover creatures, their colors and movement, the window title, the blood that drips from the mouse, the Windows key, the Windows taskbar, new notifications and starting at login. The blood also stays off when animations are turned off in Windows.
+Right-click an empty part of the bar and choose **Preferences**. Drag anywhere on a slider, or scroll over it. **Size** scales the whole bar together: its height, icons, text and badges. **Spacing** is the room between icons. The bar changes as you drag, and other windows move to fit when you let go. **Position** is the edge of the screen the bar is on. The proportions are in `prefs.blood`, where 100% is a bar 42 points high, plus 3 for its rim, with 30 point icons and 13 point text. The switches cover creatures, their colors and movement, the window title, the blood that drips from the mouse, the Windows key, the Windows taskbar, new notifications and starting at login. The blood also stays off when animations are turned off in Windows.
 
 Everything except starting at login is saved in `%LOCALAPPDATA%\BloodBar\settings.txt`.
 
@@ -128,6 +144,7 @@ shot request
 | --- | --- |
 | `main.blood` | State, messages and the app loop |
 | `screens.blood` | The screens and the bar on each: noticing changes, and putting windows in their place |
+| `edge.blood` | The edge the bar is on: where everything goes, and turning what's drawn for the top |
 | `open.blood` | Finding open windows, and switching, starting and closing apps |
 | `popups.blood` | Opening and closing previews, menus and panels |
 | `pictures.blood` | Icons, creatures, badges and live previews |

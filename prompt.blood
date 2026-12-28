@@ -1,5 +1,6 @@
-/// The launcher, a text box that floats below the bar while the lamp is on. Type to open an app, or to ask
-/// OpenCode something and read the answer. It's only as wide as what's typed.
+/// The launcher, a text box that floats next to the bar while the lamp is on. Type to open an app, or to ask
+/// OpenCode something and read the answer. It's only as wide as what's typed. Over a bar at the bottom it's upside
+/// down, so the text field stays next to the lamp.
 namespace bar
 
 /// The text field's name, which isn't drawn.
@@ -19,10 +20,12 @@ const FIELD_ROOM: f32 = 44.0
 const FIELD_SIDE: f32 = 10.0
 /// How fast it changes its size: at this rate per second.
 const GROW_RATE: f32 = 26.0
-/// How far it floats below the bar.
+/// How far it floats from the bar.
 const FLOAT_GAP: f32 = 12.0
-/// How high its window is at least. That's enough for most lists.
+/// How high its window is at least. That's enough for most lists. When it grows upwards it's enough for anything,
+/// because a window can't move and change its size without a jump.
 const PROMPT_DEEP: f32 = 320.0
+const PROMPT_DEEP_UP: f32 = 640.0
 /// The radius of its corners.
 const PROMPT_RADIUS: f32 = 8.0
 const PROMPT_FILL: u32 = 0x0e0e10
@@ -65,7 +68,7 @@ struct Launch {
     icon: ui.ImageId = ui.ImageId.none()
 }
 
-@derive(Copy, Eq) enum Power { Lock, Sleep, Restart, ShutDown }
+@derive(Copy, Eq) enum Power { Lock, Sleep, Hibernate, Restart, ShutDown }
 
 /// Something the panel can do. The numbers are positions in `Prompt.apps` and `Prompt.past`.
 @derive(Copy, Eq) enum Hit { App(u64), Power(Power), Ask, Files, Web, Current, Past(u64) }
@@ -81,6 +84,8 @@ struct Sides {
     top_h: u64 = 0
     scale: f32 = 0.0
     p: f32 = 0.0
+    /// Upside down, with the rim at the bottom.
+    up: bool = false
 }
 
 struct Prompt {
@@ -93,6 +98,8 @@ struct Prompt {
     at: Option<u64> = .None
     /// Restart and shut down need a second press.
     armed: Option<Power> = .None
+    /// Hibernation is turned on in Windows.
+    hibernates: bool = false
     past: Vec<Past> = []
     /// Lists them while nothing is typed.
     recent: bool = false
@@ -182,8 +189,13 @@ fn find_hits(mut p: Prompt, a: Ask) {
     }
     order.sort_by { a, b => if a.0 != b.0 { order_of_ints(b.0, a.0) } else if a.1 != b.1 { order_of_ints(b.1, a.1) } else if a.2 != b.2 { order_of_ints(b.2, a.2) } else { order_of_ints(a.3.to_i64(), b.3.to_i64()) } }
     for k in 0..std.num.min(order.len(), APPS_SHOWN) { p.hits.push(.App(order[k].3)) }
-    let powers: Vec<Power> = [.Lock, .Sleep, .Restart, .ShutDown]
-    for it in powers { if p.query.trim().len() > 1 && match_of(power_label(it, false), p.query) == 3 { p.hits.push(.Power(it)) } }
+    let powers: Vec<Power> = [.Lock, .Sleep, .Hibernate, .Restart, .ShutDown]
+    for it in powers {
+        if it is .Hibernate && !p.hibernates { continue }
+        // "hi" is a greeting, so it goes to OpenCode.
+        let least: u64 = if it is .Hibernate { 3 } else { 2 }
+        if p.query.trim().len() >= least && match_of(power_label(it, false), p.query) == 3 { p.hits.push(.Power(it)) }
+    }
     p.hits.push(.Ask)
     p.hits.push(.Files)
     p.hits.push(.Web)
@@ -203,12 +215,12 @@ fn next_folder(mut p: Prompt) {
     if !p.folders.is_empty() { p.folder = p.folders[0].clone() }
 }
 
-/// Moves the choice.
-fn step_choice(mut p: Prompt, count: u64, by: i64) {
+/// Moves the choice. If they're `above` the text field, going up from there takes the nearest one.
+fn step_choice(mut p: Prompt, count: u64, by: i64, above: bool) {
     if count == 0 { return }
     let last = count.to_i64() - 1
     p.at = match p.at {
-        .None => if by < 0 { .None } else { .Some(0) }
+        .None => if by >= 0 { .Some(0) } else if above { .Some(last.to_u64()) } else { .None }
         .Some(k) => .Some(std.num.clamp(k.to_i64() + by, 0, last).to_u64())
     }
 }
@@ -288,6 +300,7 @@ fn power_label(p: Power, armed: bool) -> str {
     match p {
         .Lock => "Lock"
         .Sleep => "Sleep"
+        .Hibernate => "Hibernate"
         .Restart => if armed { "Restart now?" } else { "Restart" }
         .ShutDown => if armed { "Shut down now?" } else { "Shut down" }
     }
@@ -317,19 +330,23 @@ fn hit_note(p: Prompt, a: Ask, h: Hit) -> str {
 
 // ---------------------------------------------------------------- where it goes
 
-/// Where the apps end, in points from the bar's left edge.
+/// The launcher grows upwards, from its text field at the bottom.
+fn grows_up(e: Edge) -> bool { e is .Bottom }
+
+/// Where the apps end, in points from the start of the bar.
 fn apps_end(s: State) -> f32 { apps_x(s.prefs) + cell_w(s.prefs) * s.apps.len().to_f32() + scaled(s.prefs, 16) }
 
-/// The left edge and width of the space for the lamp: evenly around the middle, unless the apps leave less than
-/// `SPOT_MIN` there. If there's too little anywhere, it's as wide as a button.
+/// The start and length of the space for the lamp, along the bar: evenly around the middle, unless the apps leave
+/// less than `SPOT_MIN` there. If there's too little anywhere, it's as long as a button.
 fn prompt_spot(s: State, c: Screen) -> (f32, f32) {
+    let long = long_of(s.prefs, c)
     let left = apps_end(s)
-    let right = c.width - RIGHT_W * text_pt(s.prefs) / 12.0 - scaled(s.prefs, 38) - end_w(s.prefs)
-    let half = std.f32.min(c.width / 2.0 - left, right - c.width / 2.0)
-    if half * 2.0 >= scaled(s.prefs, SPOT_MIN) { let w = std.f32.min(scaled(s.prefs, PROMPT_W), std.f32.floor(half) * 2.0); return ((c.width - w) / 2.0, w) }
+    let right = long - tail_w(s.prefs)
+    let half = std.f32.min(long / 2.0 - left, right - long / 2.0)
+    if half * 2.0 >= scaled(s.prefs, SPOT_MIN) { let w = std.f32.min(scaled(s.prefs, PROMPT_W), std.f32.floor(half) * 2.0); return ((long - w) / 2.0, w) }
     let w = std.num.min(scaled(s.prefs, PROMPT_W), right - left)
     if w < PROMPT_MIN { return (left, cell_w(s.prefs)) }
-    (std.f32.floor(std.num.clamp((c.width - w) / 2.0, left, right - w)), w)
+    (std.f32.floor(std.num.clamp((long - w) / 2.0, left, right - w)), w)
 }
 
 fn note_w(note: str) -> f32 { if note.is_empty() { 0.0 } else { 22.0 + letters(note).to_f32() * NOTE_PT * LETTER } }
@@ -363,7 +380,7 @@ fn prompt_size(s: State) -> (f32, f32) {
     (std.f32.ceil(std.f32.min(w, prompt_most(s))), FIELD_H + prompt_body(s))
 }
 
-fn prompt_most(s: State) -> f32 { std.f32.min(SEARCH_W, s.screens[s.at].width - 8.0) }
+fn prompt_most(s: State) -> f32 { std.f32.min(SEARCH_W, room_beside(s.prefs, s.screens[s.at]) - if upright(s.prefs.edge) { FLOAT_GAP } else { 0.0 }) }
 
 /// Moves its size on by `dt` seconds. True if it changed.
 fn grow_prompt(mut s: State, dt: f32) -> bool {
@@ -385,20 +402,39 @@ fn grown_to(x: f32, to: f32, left: f32) -> f32 { if std.f32.abs(x - to) * left <
 /// window that changes its size with every letter isn't smooth.
 fn prompt_frame(s: State) -> (f32, f32, f32, f32) {
     let c = s.screens[s.at]
+    let b = bar_spot(s.prefs, c)
     let (x, w) = prompt_spot(s, c)
     let wide = prompt_most(s)
+    let need = std.f32.max(s.prompt.deep, prompt_size(s).1)
+    let least = if grows_up(s.prefs.edge) { std.f32.min(PROMPT_DEEP_UP, std.f32.floor((c.height - b.h - FLOAT_GAP) / 4.0) * 4.0) } else { PROMPT_DEEP }
+    let tall = whole_pt(std.f32.max(least, need))
+    if upright(s.prefs.edge) {
+        // The text field is next to the lamp. The list goes down from there, as long as the screen does.
+        let top = std.f32.round(inside(c.top + x + (w - FIELD_H) / 2.0, c.top + 4.0, c.top + c.height - tall - 4.0))
+        return (if s.prefs.edge is .Left { b.x + b.w + FLOAT_GAP } else { b.x - FLOAT_GAP - wide }, top, wide, tall)
+    }
     let left = std.f32.round(std.num.clamp(x + (w - wide) / 2.0, 4.0, c.width - wide - 4.0))
-    (c.left + left, c.top + whole_h(s.prefs, c) + FLOAT_GAP, wide, whole_pt(std.f32.max(PROMPT_DEEP, std.f32.max(s.prompt.deep, prompt_size(s).1))))
+    (c.left + left, if grows_up(s.prefs.edge) { b.y - FLOAT_GAP - tall } else { b.y + b.h + FLOAT_GAP }, wide, tall)
 }
 
-/// The launcher in its window, at this width: its left edge and its width, on whole pixels. It's below the
-/// lamp and grows to both sides, unless the screen ends there.
+/// The launcher in its window, at this width: its left edge and its width, on whole pixels. It's below or above the
+/// lamp and grows to both sides, unless the screen ends there. Next to an upright bar it grows away from that.
 fn prompt_at(s: State, wide: f32) -> (f32, f32) {
     let c = s.screens[s.at]
     let (x, w) = prompt_spot(s, c)
-    let from = std.num.clamp(x + (w - wide) / 2.0, 4.0, c.width - wide - 4.0) - (prompt_frame(s).0 - c.left)
+    let from = match s.prefs.edge {
+        .Left => 0.0
+        .Right => prompt_most(s) - wide
+        _ => std.num.clamp(x + (w - wide) / 2.0, 4.0, c.width - wide - 4.0) - (prompt_frame(s).0 - c.left)
+    }
     let left = std.f32.round(from * c.scale) / c.scale
     (left, std.f32.round((from + wide) * c.scale) / c.scale - left)
+}
+
+/// The space above the launcher in its window, when it's this high. It's on whole pixels.
+fn prompt_drop(s: State, tall: f32) -> f32 {
+    let scale = s.screens[s.at].scale
+    if grows_up(s.prefs.edge) { prompt_frame(s).3 - std.f32.round(tall * scale) / scale } else { 0.0 }
 }
 
 /// Its size now.
@@ -435,7 +471,7 @@ fn note_of_ask(a: Ask) -> str {
 
 fn note_lines(a: Ask) -> Vec<Line> { lay_out(note_of_ask(a), reply_cols()) }
 
-fn prompt_id() -> ui.Id { ui.key("panel").child("launcher").child("content").child("search").child("box").child("q") }
+fn prompt_id() -> ui.Id { ui.key("panel").child("launcher").child("inside").child("content").child("search").child("box").child("q") }
 
 // ---------------------------------------------------------------- its shape
 
@@ -524,9 +560,11 @@ fn refresh_sides(mut s: State, mut win: ui.Window) -> bool needs { ui.WindowHost
     if s.prompt.sides.h == h && same { return false }
     let w = sides_w(scale, p)
     let top_h = (REACH_UP * p).to_u64() + 1
-    let left = tiles_of(draw_side(w, h, scale, p), w, 0, w)
-    let top = if same { s.prompt.sides.top } else { win.replace_image(s.prompt.sides.top, draw_top(TOP_W, top_h, scale, p), TOP_W, top_h) }
-    s.prompt.sides = Sides { right: mirrored(left, w), left, top, w, h, top_h, scale, p }
+    let up = grows_up(s.prefs.edge)
+    let way: Edge = if up { .Bottom } else { .Top }
+    let left = turned_tiles(tiles_of(draw_side(w, h, scale, p), w, 0, w), h, way)
+    let top = if same { s.prompt.sides.top } else { win.replace_image(s.prompt.sides.top, turned_px(draw_top(TOP_W, top_h, scale, p), TOP_W, top_h, way), TOP_W, top_h) }
+    s.prompt.sides = Sides { right: mirrored(left, w), left, top, w, h, top_h, scale, p, up }
     true
 }
 
@@ -543,9 +581,9 @@ fn draw_plate(at: Sides, w: f32, mut v: ui.View<Msg>) {
         v.stack("left", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h) }) { mut v => draw_tiles(at.left, at.scale, mut v) }
         v.col("middle", ui.Box { w: .Fixed(w - size.w * 2.0), h: .Fill }) { mut v =>
             let top = ui.Size { w: w - size.w * 2.0, h: at.top_h.to_f32() / at.scale }
-            v.image("top", top, at.top)
+            if at.up { v.rect("bottom", ui.Box { h: .Fixed(line), style: edge }) } else { v.image("top", top, at.top) }
             v.rect("fill", ui.Box { h: .Fixed(size.h - top.h - line), style: fill })
-            v.rect("bottom", ui.Box { h: .Fixed(line), style: edge })
+            if at.up { v.image("top", top, at.top) } else { v.rect("bottom", ui.Box { h: .Fixed(line), style: edge }) }
         }
         v.stack("right", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h) }) { mut v => draw_tiles(at.right, at.scale, mut v) }
     }
@@ -562,7 +600,7 @@ fn draw_hit_icon(p: Prompt, a: Ask, h: Hit, mut v: ui.View<Msg>) {
     let size = LAUNCH_ICON
     match h {
         .App(i) => if p.apps[i].icon.is_none() { v.spacer("icon", .Fixed(size), .Fixed(size)) } else { v.image("icon", ui.Size { w: size, h: size }, p.apps[i].icon) }
-        .Power(it) => v.text_box("icon", match it { .Lock => "\u{E72E}", .Sleep => "\u{E708}", .Restart => "\u{E777}", .ShutDown => "\u{E7E8}" }, .Fixed(size), .Hug, glyph)
+        .Power(it) => v.text_box("icon", match it { .Lock => "\u{E72E}", .Sleep => "\u{E708}", .Hibernate => "\u{E74E}", .Restart => "\u{E777}", .ShutDown => "\u{E7E8}" }, .Fixed(size), .Hug, glyph)
         .Ask => v.text_box("icon", ">", .Fixed(size), .Hug, mark)
         .Files => v.text_box("icon", "\u{E8B7}", .Fixed(size), .Hug, glyph)
         .Web => v.text_box("icon", "\u{E774}", .Fixed(size), .Hug, glyph)
@@ -571,8 +609,8 @@ fn draw_hit_icon(p: Prompt, a: Ask, h: Hit, mut v: ui.View<Msg>) {
     }
 }
 
-/// The list, for a launcher that's `w` wide.
-fn draw_hits(p: Prompt, a: Ask, w: f32, mut v: ui.View<Msg>) {
+/// The list, for a launcher that's `w` wide. The first one is always next to the text field, so `up` turns it around.
+fn draw_hits(p: Prompt, a: Ask, w: f32, up: bool, mut v: ui.View<Msg>) {
     let plain = v.style(ui.Style {})
     let chosen = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x1c1c20, 1.0)), corners: .Rounded, radius: 4.0 })
     let label = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0xc8c8cc, 1.0)), font: mono() })
@@ -581,7 +619,8 @@ fn draw_hits(p: Prompt, a: Ask, w: f32, mut v: ui.View<Msg>) {
     if has_heading(p) {
         v.row("heading", ui.Box { h: .Fixed(ROW_H), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v => v.text("label", "Recent sessions", faint) }
     }
-    for k in 0..p.hits.len() {
+    for i in 0..p.hits.len() {
+        let k = if up { p.hits.len() - 1 - i } else { i }
         let on = p.at is .Some(x) && x == k
         let name_w = letters(hit_label(p, a, p.hits[k])).to_f32() * 12.0 * LETTER
         let note = if p.hits[k] is .Ask { ask_note(p, on, w - ROW_SIDES - name_w) } else { hit_note(p, a, p.hits[k]) }
@@ -659,15 +698,15 @@ fn draw_talk(p: Prompt, a: Ask, mut v: ui.View<Msg>) {
     }
 }
 
-/// What typing does while an answer is open.
-fn talk_hint(a: Ask) -> str {
+/// What typing does while an answer is open. `side` is where the choices are.
+fn talk_hint(a: Ask, side: str) -> str {
     let .Some(i) = need_at(a) else { return "Reply" }
     let n = a.needs[i]
     if n.odd { return "Answer in the terminal" }
-    if !is_form(n) { return "Choose below, or say what to do instead" }
+    if !is_form(n) { return "Choose $side, or say what to do instead" }
     let f = n.fields[n.at]
-    if !takes_own(f) { return "Choose below" }
-    if !f.options.is_empty() { return "Choose below, or type your own" }
+    if !takes_own(f) { return "Choose $side" }
+    if !f.options.is_empty() { return "Choose $side, or type your own" }
     if f.placeholder.is_empty() { "Type your answer" } else { one_line(f.placeholder) }
 }
 
@@ -676,23 +715,30 @@ fn talk_hint(a: Ask) -> str {
 fn field_left(room: f32, w: f32, scale: f32) -> f32 { std.f32.max(FIELD_SIDE, std.f32.round((room - w - CARET_THICK) / 2.0 * scale) / scale) }
 
 fn draw_prompt_panel(s: State, mut v: ui.View<Msg>) {
-    let p = s.prompt
     let none = ui.Mods {}
+    // The arrows go where they point, also when the list is upside down. An answer never is.
+    let down: i64 = if grows_up(s.prefs.edge) && !s.prompt.talking { -1 } else { 1 }
     v.key(.Enter, none, .Submit)
     v.key(.Enter, ui.Mods { ctrl: true }, .AskNow)
     v.key(.Tab, none, .NextFolder)
     v.key(.Escape, none, .Dismiss)
-    v.key(.Up, none, .Step(-1))
-    v.key(.Down, none, .Step(1))
-    v.key(.PageUp, none, .Step(-(REPLY_ROWS.to_i64() - 2)))
-    v.key(.PageDown, none, .Step(REPLY_ROWS.to_i64() - 2))
+    v.key(.Up, none, .Step(-down))
+    v.key(.Down, none, .Step(down))
+    v.key(.PageUp, none, .Step(-down * (REPLY_ROWS.to_i64() - 2)))
+    v.key(.PageDown, none, .Step(down * (REPLY_ROWS.to_i64() - 2)))
+    if grows_up(s.prefs.edge) { draw_found(s, mut v); draw_search(s, mut v) } else { draw_search(s, mut v); draw_found(s, mut v) }
+}
+
+/// The text field, and the button next to it.
+fn draw_search(s: State, mut v: ui.View<Msg>) {
+    let p = s.prompt
     // The field paints its own name while it's empty, so that's clear. A hint is drawn next to the caret instead.
     let clear = ui.Color.from_rgb(PROMPT_FILL, 0.0)
     // Blood draws the caret on the field's background, and under the pictures behind it if that's left out.
     let back = ui.Color.from_rgb(PROMPT_FILL, 0.002)
     let font = ui.Font.sized(FIELD_PT, ui.FACE_MONO)
     let faint = v.style(ui.Style { color: .Some(quiet()), font })
-    let name = if p.talking { talk_hint(s.ask) } else { FIELD_NAME }
+    let name = if p.talking { talk_hint(s.ask, if grows_up(s.prefs.edge) { "above" } else { "below" }) } else { FIELD_NAME }
     // Only a question from OpenCode needs words, because it decides what typing does.
     let asked = p.talking && need_at(s.ask) is .Some(_) && p.query.is_empty()
     let tall = FIELD_PT + 7.0
@@ -716,10 +762,19 @@ fn draw_prompt_panel(s: State, mut v: ui.View<Msg>) {
             v.on_click(.Recent)
         }
     }
+}
+
+/// The list or the answer, with a line between it and the text field.
+fn draw_found(s: State, mut v: ui.View<Msg>) {
+    let p = s.prompt
     if !p.talking && p.hits.is_empty() { return }
-    // Before that much is open, the line would stick out of the round corners.
-    if prompt_now(s).1 > FIELD_H + PROMPT_RADIUS + 1.0 { draw_rule("under", 1.0, mut v) } else { v.spacer("under", .Fixed(1.0), .Fixed(1.0)) }
+    let up = grows_up(s.prefs.edge)
+    if !up { draw_under(s, mut v) }
     // While it still grows, what's in there is as wide as it will be, and cut off. Otherwise lines would break.
     let body_w = std.f32.max(prompt_at(s, prompt_now(s).0).1, prompt_size(s).0)
-    v.col("body", ui.Box { w: .Fixed(body_w), h: .Fill, pad: ui.Insets.all(POPUP_PAD) }) { mut v => if p.talking { draw_talk(p, s.ask, mut v) } else { draw_hits(p, s.ask, prompt_size(s).0, mut v) } }
+    v.col("body", ui.Box { w: .Fixed(body_w), h: .Fill, justify: if up { .End } else { .Start }, pad: ui.Insets.all(POPUP_PAD) }) { mut v => if p.talking { draw_talk(p, s.ask, mut v) } else { draw_hits(p, s.ask, prompt_size(s).0, up, mut v) } }
+    if up { draw_under(s, mut v) }
 }
+
+/// That line. Before enough is open, it would stick out of the round corners.
+fn draw_under(s: State, mut v: ui.View<Msg>) { if prompt_now(s).1 > FIELD_H + PROMPT_RADIUS + 1.0 { draw_rule("under", 1.0, mut v) } else { v.spacer("under", .Fixed(1.0), .Fixed(1.0)) } }

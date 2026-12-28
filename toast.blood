@@ -64,8 +64,9 @@ fn collect_toasts(mut s: State) {
     s.toasts.waited = 0
 }
 
-/// Whether there's space for one on this screen's bar.
-fn has_room(s: State, n: u64) -> bool { prompt_spot(s, s.screens[n]).1 >= PROMPT_MIN }
+/// Whether there's space for one on this screen's bar. An upright bar is too narrow.
+fn has_room(s: State, n: u64) -> bool { fits_sign(s, s.screens[n]) }
+fn fits_sign(s: State, c: Screen) -> bool { !upright(s.prefs.edge) && prompt_spot(s, c).1 >= PROMPT_MIN }
 
 /// Shows the next one when its time comes, and lets it go again. `over` means the pointer is on it, or
 /// where it would appear.
@@ -103,7 +104,8 @@ fn over_box(s: State) -> bool needs { Win } {
     let c = s.screens[s.over]
     let .Some(at) = over_bar(s.prefs, c) else { return false }
     let (x, w) = prompt_spot(s, c)
-    at.0 >= x && at.0 < x + w
+    let along = if upright(s.prefs.edge) { at.1 } else { at.0 }
+    along >= x && along < x + w
 }
 
 // ---------------------------------------------------------------- drawing
@@ -164,14 +166,24 @@ fn card_height(n: Note) -> f32 {
     POPUP_PAD * 2.0 + NOTE_ROW_H * (1 + title.len() + body.len()).to_f32()
 }
 
-fn draw_card(n: Note, mut v: ui.View<Msg>) {
+/// The card with all of the text. `alone` means that there's no sign, so it has the x.
+fn draw_card(n: Note, alone: bool, mut v: ui.View<Msg>) {
     let (title, body) = card_lines(n)
     let faint = v.style(ui.Style { color: .Some(quiet()), font: mono() })
     let bright = v.style(ui.Style { color: .Some(white()), font: mono() })
     let text = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0x9c9ca2, 1.0)), font: mono() })
     let row = ui.Box { h: .Fixed(NOTE_ROW_H), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }
     v.col("note", ui.Box { h: .Fill }) { mut v =>
-        v.row("app", row) { mut v => v.text("name", clip(n.name, 50), faint); v.space(); v.text("time", n.time, faint) }
+        v.row("app", row) { mut v =>
+            v.text("name", clip(n.name, 50), faint)
+            v.space()
+            v.text("time", n.time, faint)
+            if alone {
+                let mark = v.style(ui.Style { color: .Some(quiet()), hover_color: .Some(ink()), inherit_hover: true, font: ui.Font.sized(10.0, GLYPHS) })
+                v.row("drop", ui.Box { w: .Fixed(28.0), h: .Fill, align: .Center, justify: .End }) { mut v => v.text("g", "\u{E8BB}", mark) }
+                v.on_click(.DropNote(n.id))
+            }
+        }
         for i in 0..title.len() { v.row_at("title", i, row) { mut v => v.text("t", title[i].text, bright) } }
         for i in 0..body.len() { v.row_at("body", i, row) { mut v => v.text("t", body[i].text, text) } }
     }

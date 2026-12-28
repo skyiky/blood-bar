@@ -26,6 +26,10 @@ const DRIP_FOR: f32 = 2.6
 const FASTEST: f32 = 700.0
 /// The longest step the beads take at once.
 const STEP: f32 = 0.0085
+/// Down an upright bar it's a long way. How much the glass holds beads back there, and how much of one stays on it,
+/// per second.
+const CLING: f32 = 1.3
+const SMEAR: f32 = 0.55
 
 /// Positions and speeds are in points from the bar's top left corner. `held` is how long the bead
 /// still clings to the pointer, `stuck` how long it stays where it was thrown before it runs down,
@@ -49,8 +53,9 @@ struct Blood {
 }
 
 /// The bar the blood runs in: its width, the height of the line it lands on, the side of a printed
-/// square, all in points, and its size, where 1 is full size.
-@derive(Copy) struct Basin { w: f32, floor: f32, cell: f32, k: f32 }
+/// square, all in points, and its size, where 1 is full size. An upright bar has no such line, and there it runs
+/// off the lower end.
+@derive(Copy) struct Basin { w: f32, floor: f32, cell: f32, k: f32, edge: Edge = .Top }
 
 /// The next random number from 0 to 1.
 fn chance(mut b: Blood) -> f32 {
@@ -100,7 +105,11 @@ fn feed(mut b: Blood, at: (f32, f32), k: f32, dt: f32) {
 }
 
 /// Spatters blood around `at`: a blot in the middle, and rays of ever smaller drops.
-fn splash(mut b: Blood, at: (f32, f32), k: f32) {
+fn splash(mut b: Blood, at: (f32, f32), basin: Basin) {
+    let k = basin.k
+    // The bar is a strip, so it spreads further along it.
+    let (wide, high): (f32, f32) = if upright(basin.edge) { (1.0, 1.3) } else { (1.3, 1.0) }
+    let (across, down): (f32, f32) = if upright(basin.edge) { (300.0, 640.0) } else { (640.0, 300.0) }
     // The newest blood matters most, so the oldest makes room.
     let extra = b.beads.len() + SPLASH_BEADS
     if extra > MAX_BEADS { b.beads = b.beads[extra - MAX_BEADS..].to_vec() }
@@ -108,16 +117,15 @@ fn splash(mut b: Blood, at: (f32, f32), k: f32) {
         let turn = chance(mut b) * TURN
         let far = std.f32.sqrt(chance(mut b)) * 5.0 * k
         let wait = 0.1 + 0.4 * chance(mut b)
-        b.beads.push(Bead { x: at.0 + std.f32.cos(turn) * far * 1.3, y: at.1 + std.f32.sin(turn) * far, vx: 0.0, vy: 0.0, held: 0.0, mass: 1.0, stuck: wait })
+        b.beads.push(Bead { x: at.0 + std.f32.cos(turn) * far * wide, y: at.1 + std.f32.sin(turn) * far * high, vx: 0.0, vy: 0.0, held: 0.0, mass: 1.0, stuck: wait })
     }
     for ray in 0..RAYS {
         let turn = (ray.to_f32() + chance(mut b) * 0.8) / RAYS.to_f32() * TURN
         let reach = 0.55 + 0.45 * chance(mut b)
         for i in 0..RAY_BEADS {
-            // The bar is a strip, so the rays are longer sideways.
             let out = (i.to_f32() + 0.6 + 0.6 * chance(mut b)) / RAY_BEADS.to_f32() * reach
             let wait = 0.25 + 0.6 * chance(mut b)
-            b.beads.push(Bead { x: at.0, y: at.1, vx: std.f32.cos(turn) * out * 640.0 * k, vy: std.f32.sin(turn) * out * 300.0 * k, held: 0.0, mass: 1.05 - 0.6 * out, stuck: wait })
+            b.beads.push(Bead { x: at.0, y: at.1, vx: std.f32.cos(turn) * out * across * k, vy: std.f32.sin(turn) * out * down * k, held: 0.0, mass: 1.05 - 0.6 * out, stuck: wait })
         }
     }
     b.flowing = true
@@ -173,12 +181,13 @@ fn step_beads(mut b: Blood, at: Option<(f32, f32)>, basin: Basin, dt: f32) {
             p.held = 0.0
             p.vy += GRAVITY * k * dt
             p.vx *= 1.0 - 1.4 * dt
+            if upright(basin.edge) { p.vy *= 1.0 - CLING * dt; p.mass -= SMEAR * dt }
         }
         p.vx = std.num.clamp(p.vx, -FASTEST, FASTEST)
         p.vy = std.num.clamp(p.vy, -FASTEST, FASTEST)
         p.x += p.vx * dt
         p.y += p.vy * dt
-        if p.y >= rest {
+        if p.y >= rest && !upright(basin.edge) {
             p.y = rest
             let hit = p.vy
             p.vy = 0.0
@@ -199,7 +208,7 @@ fn step_beads(mut b: Blood, at: Option<(f32, f32)>, basin: Basin, dt: f32) {
 
 /// Moves everything `dt` seconds on. `at` is the pointer, if it's over the bar.
 fn bleed(mut b: Blood, at: Option<(f32, f32)>, basin: Basin, dt: f32) {
-    let cols = std.f32.ceil(basin.w / basin.cell).to_u64()
+    let cols = if upright(basin.edge) { 0 } else { std.f32.ceil(basin.w / basin.cell).to_u64() }
     if b.soaked.len() != cols { b.soaked = std.Vec.filled<f32>(cols, 0.0) }
     match at {
         .Some(p) => feed(mut b, p, basin.k, dt)
@@ -211,7 +220,7 @@ fn bleed(mut b: Blood, at: Option<(f32, f32)>, basin: Basin, dt: f32) {
         step_beads(mut b, at, basin, part)
         left -= part
     }
-    b.beads.retain { p => p.mass > 0.05 && p.x > -20.0 && p.x < basin.w + 20.0 }
+    b.beads.retain { p => p.mass > 0.05 && p.x > -20.0 && p.x < basin.w + 20.0 && p.y < basin.floor + 20.0 }
     let wet = false
     let fade = std.f32.exp(dt * -2.6)
     let was = 0.0f32
@@ -273,10 +282,11 @@ fn draw_blood(b: Blood, basin: Basin, cut: Cut, mut v: ui.View<Msg>) {
         let hi: f32 = 0.0
         for p in b.beads { lo = std.f32.min(lo, p.x); hi = std.f32.max(hi, p.x) }
         let first = std.num.max(0, std.f32.floor((lo - BODY * basin.k) / c).to_i64() - 1)
-        let last = std.num.min(b.soaked.len().to_i64() - 1, std.f32.floor((hi + BODY * basin.k) / c).to_i64() + 1)
+        let last = std.num.min(std.f32.ceil(basin.w / c).to_i64() - 1, std.f32.floor((hi + BODY * basin.k) / c).to_i64() + 1)
         if last <= first { return }
         let cols = (last - first + 1).to_u64()
-        let rows = std.f32.floor(basin.floor / c + 0.01).to_u64()
+        // At the rim it stops above it. The other bars end with the screen.
+        let rows = (if basin.edge is .Top { std.f32.floor(basin.floor / c + 0.01) } else { std.f32.ceil(basin.floor / c - 0.01) }).to_u64()
         let field = surface_of(b, basin, first, cols, rows)
         for y in 0..rows {
             for x in 0..cols {
@@ -284,7 +294,8 @@ fn draw_blood(b: Blood, basin: Basin, cut: Cut, mut v: ui.View<Msg>) {
                 let thick = field[at]
                 if thick < 0.2 { continue }
                 let mid = (first.to_f32() + x.to_f32() + 0.5) * c
-                if to_edge(cut, std.f32.min(mid, basin.w - mid), cut.tall - (y.to_f32() + 0.5) * c).0 < 0.0 { continue }
+                let (side, up) = on_bar(basin.edge, mid, (y.to_f32() + 0.5) * c, basin.w, if basin.edge is .Top { cut.tall } else { basin.floor })
+                if to_edge(cut, side, up).0 < 0.0 { continue }
                 let left = if x > 0 { field[at - 1] } else { 0.0 }
                 let right = if x + 1 < cols { field[at + 1] } else { 0.0 }
                 let up = if y > 0 { field[at - cols] } else { 0.0 }
@@ -310,16 +321,18 @@ fn drips(s: State, c: Screen) -> bool { s.prefs.drip && s.lively && !c.hidden }
 
 fn basin_of(p: Prefs, c: Screen) -> Basin {
     let k = bar_h(p) / FULL_SIZE.to_f32()
-    Basin { w: c.width, floor: whole_h(p, c) - edge_h(p, c), cell: std.f32.max(1.0, std.f32.round(1.4 * k * c.scale)) / c.scale, k }
+    let b = bar_spot(p, c)
+    Basin { w: b.w, floor: if p.edge is .Top { b.h - edge_h(p, c) } else { b.h }, cell: std.f32.max(1.0, std.f32.round(1.4 * k * c.scale)) / c.scale, k, edge: p.edge }
 }
 
 /// The pointer in points from the top left corner of a screen's bar, if it's over that bar.
 fn over_bar(p: Prefs, c: Screen) -> Option<(f32, f32)> needs { Win } {
     let at = Cursor {}
     if Win.cursor(mut at) == 0 { return .None }
-    let x = at.x.to_f32() / c.scale - c.left
-    let y = at.y.to_f32() / c.scale - c.top
-    if x >= 0.0 && y >= 0.0 && x < c.width && y < whole_h(p, c) { .Some((x, y)) } else { .None }
+    let b = bar_spot(p, c)
+    let x = at.x.to_f32() / c.scale - b.x
+    let y = at.y.to_f32() / c.scale - b.y
+    if x >= 0.0 && y >= 0.0 && x < b.w && y < b.h { .Some((x, y)) } else { .None }
 }
 
 /// Moves the blood on a screen on to the time `now`. True if its bar needs drawing again.

@@ -43,6 +43,8 @@ fn play_step(mut s: State, mut r: ui.app.Runner<Pane, Msg>, line: str) -> bool n
         // The number of the app in use, or `none`.
         "use" => s.active_app = if rest == "none" { .None } else { .Some(whole(rest).to_u64()) }
         "size" => { s.prefs = resized(s.prefs, .Bar, whole(rest)); r.invalidate_all() }
+        // The edge of the screen the bar is on.
+        "edge" => for e in all_edges() { if rest == edge_key(e) { set_prefs(mut s, Prefs { edge: e, ..s.prefs }); r.invalidate_all() } }
         "open" => if rest == "day" { open_panel(mut s, .Day) } else { open_panel(mut s, .Prompt); s.prompt.talking = wants_look(s.ask) }
         // Lines like those of `bar_notes_list`, with `|` for tabs and `/` between the texts. The IDs are
         // too large to be real ones. Those that weren't there the last time pop up.
@@ -51,6 +53,14 @@ fn play_step(mut s: State, mut r: ui.app.Runner<Pane, Msg>, line: str) -> bool n
             for one in rest.split(" ;; ") { text.push("\n"); text.push(std.text.replace(std.text.replace(one, "|", "\t"), "/", "\u{0B}")) }
             if take_notes(mut s.day, text) { collect_toasts(mut s) }
         }
+        // The volume and the battery's charge.
+        "status" => { s.status = Status { volume: whole(part[1]).to_i32(), battery: whole(part[2]).to_i32(), network: 1 }; r.invalidate_all() }
+        // Another tray icon, without a picture.
+        "tray" => { s.tray.push(TrayIcon { key: s.tray.len() + 1, rev: 0, name: rest.clone() }); r.invalidate_all() }
+        // What a right-click there on the bar opens, in points from its start.
+        "menu" => show(mut s, .BarMenu(whole(rest)), true)
+        "prefs" => { let (x, y) = prefs_place(s.prefs, s.screens[s.over], whole(rest).to_f32()); show(mut s, .Prefs(x, y), true) }
+        "traylist" => show(mut s, .TrayList(whole(rest)), true)
         // As if the pointer rested on the notification.
         "card" => show(mut s, .Note, false)
         "maximize" => s.screens[s.over].maxed = rest == "on"
@@ -85,7 +95,7 @@ fn play_step(mut s: State, mut r: ui.app.Runner<Pane, Msg>, line: str) -> bool n
         // An app's name and a window's title, as in `title Notepad = notes.txt - Notepad`.
         "title" => { let half = rest.split(" = "); if half.len() > 1 { s.caption = caption_of(half[1], half[0]) } }
         // In points from the bar's top left corner.
-        "splash" => { let k = basin_of(s.prefs, s.screens[s.over]).k; splash(mut s.screens[s.over].blood, (whole(part[1]).to_f32(), whole(part[2]).to_f32()), k) }
+        "splash" => { let basin = basin_of(s.prefs, s.screens[s.over]); splash(mut s.screens[s.over].blood, (whole(part[1]).to_f32(), whole(part[2]).to_f32()), basin) }
         "stop" => stop(mut s.ask)
         "wait" => return stage_label(s.ask) == rest
         "say" => {

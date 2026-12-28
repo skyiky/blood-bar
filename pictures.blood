@@ -23,7 +23,8 @@ fn face_of(s: State, n: u64, i: u64) -> Face {
     let calls = s.apps[i].flash || (s.prefs.unread && s.apps[i].badge_rev != 0)
     let grey = !s.prefs.color
     if !on && !pointed && !calls { return Face { grey } }
-    let (x, y): (i32, i32) = if s.lively && s.prefs.motion { gaze(cell_center(s.prefs, c, i) + cell_w(s.prefs) * s.apps[i].shift, c.top + bar_h(s.prefs) / 2.0, s.cursor.x.to_f32() / c.scale, s.cursor.y.to_f32() / c.scale) } else { (0, 0) }
+    let at = app_middle(s.prefs, c, i, s.apps[i].shift)
+    let (x, y): (i32, i32) = if s.lively && s.prefs.motion { gaze(at.0, at.1, s.cursor.x.to_f32() / c.scale, s.cursor.y.to_f32() / c.scale) } else { (0, 0) }
     Face { mood: if on && s.blink_ticks > 0 { .Blink } else { .Awake }, active: on, grey, x, y }
 }
 
@@ -125,7 +126,7 @@ fn asked_for(s: State, ticket: u64) -> Option<(u64, u64)> {
 fn place_thumbs(s: State) needs { Native } {
     Native.thumbs_clear()
     let .Preview(i) = s.popup else { return }
-    let (_, w, _) = popup_frame(s)
+    let (_, _, w, _) = popup_frame(s)
     let c = s.screens[s.at]
     let count = s.apps[i].tasks.len()
     let card_w = (w - POPUP_PAD) / count.to_f32() - POPUP_PAD

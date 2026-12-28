@@ -1,19 +1,21 @@
 /// Pins, preferences and the open question, and the files they're kept in.
 namespace bar
 
-/// Saves changed preferences and reserves the new height. Waits for a slider to be let go, because
+/// Saves changed preferences and reserves the new space. Waits for a slider to be let go, because
 /// every maximized window moves when the height does.
-fn settle(mut s: State) needs { Win, std.sys.Fs } {
+fn settle(mut s: State) needs { Win, Native, std.sys.Fs } {
     if s.sliding || s.saved == s.prefs { return }
     let old = s.saved
     s.saved = s.prefs
     save_settings(s)
-    if bar_h(old) == bar_h(s.prefs) { return }
+    if bar_h(old) == bar_h(s.prefs) && old.edge == s.prefs.edge { return }
     for n in 0..s.screens.len() {
         // Until now, their pictures were stretched.
-        redraw_icons(mut s, n)
+        if bar_h(old) != bar_h(s.prefs) { redraw_icons(mut s, n) }
         if s.screens[n].hwnd != 0 { dock(mut s, n) }
     }
+    // Along the new edge, there may be other bars.
+    if old.edge != s.prefs.edge { watch_screens(mut s) }
 }
 
 fn pins_path(s: State) -> str { "${s.dir}\\pins.txt" }
@@ -43,6 +45,7 @@ fn set_prefs(mut s: State, next: Prefs) {
     let old = s.prefs
     s.prefs = next
     if old.creatures != next.creatures { for n in 0..s.screens.len() { redraw_icons(mut s, n) } }
+    if old.edge != next.edge { for n in 0..s.screens.len() { take_all(mut s.screens[n]); s.screens[n].blood = Blood {} } }
 }
 
 /// Loads the saved pins. The first run copies them from the Windows taskbar.

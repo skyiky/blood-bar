@@ -1,4 +1,4 @@
-/// A flat taskbar for the top of every screen, where each app is a small creature.
+/// A flat taskbar for an edge of every screen, where each app is a small creature.
 namespace bar
 
 const POPUP_TITLE: str = "Blood Bar Popup"
@@ -34,8 +34,9 @@ const KEY_N: u32 = 0x4E
 /// The panels. Unlike the popup, they take the focus.
 @derive(Copy, Eq) enum Panel { None, Prompt, Quick, Day }
 
-/// What the popup shows. `u64` is a position in `State.apps`, and `i64` is where the popup points.
-@derive(Copy, Eq) enum Popup { None, Tip(u64), Preview(u64), Menu(u64), BarMenu(i64), WidgetMenu(Widget, i64), Prefs(i64), TrayList(i64), Note }
+/// What the popup shows. `u64` is a position in `State.apps`, and `i64` is where along the bar the popup points.
+/// Preferences have their upper left corner instead, because they stay there when the bar goes to another edge.
+@derive(Copy, Eq) enum Popup { None, Tip(u64), Preview(u64), Menu(u64), BarMenu(i64), WidgetMenu(Widget, i64), Prefs(i64, i64), TrayList(i64), Note }
 
 /// `Asked` until the app's menu is seen.
 @derive(Copy, Eq) enum TrayMenu { None, Asked, Open }
@@ -74,7 +75,7 @@ const KEY_N: u32 = 0x4E
     Slide(Size, i64), SlideEnd(Size, i64)
     /// Steps up, or down if negative.
     Nudge(Size, i64)
-    Flip(Toggle), ResetPrefs
+    Flip(Toggle), Dock(Edge), ResetPrefs
     Open(Target), Reload, Quit
 }
 
@@ -338,7 +339,8 @@ fn update(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Win, Native, s
         .OpenWidgetMenu(widget, x) => show(mut s, .WidgetMenu(widget, x), true)
         .OpenPrefs => {
             s.login = Native.login(0) != 0
-            show(mut s, .Prefs(if s.popup is .BarMenu(x) { x } else { 0 }), true)
+            let (x, y) = prefs_place(s.prefs, s.screens[s.over], if s.popup is .BarMenu(x) { x.to_f32() } else { 0.0 })
+            show(mut s, .Prefs(x, y), true)
         }
         .Slide(size, value) => {
             s.sliding = true
@@ -356,6 +358,7 @@ fn update(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Win, Native, s
             if t == .Login { s.login = Native.login(if s.login { 2 } else { 1 }) != 0 }
             else { set_prefs(mut s, with_toggle(s.prefs, t, !is_on(s.prefs, t))) }
         }
+        .Dock(edge) => set_prefs(mut s, Prefs { edge, ..s.prefs })
         .ResetPrefs => set_prefs(mut s, Prefs { quiet: s.prefs.quiet })
         .OpenTray(x) => open_tray(mut s, x)
         .Dismiss => { go_back(s); hide(mut s) }
@@ -363,7 +366,7 @@ fn update(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Win, Native, s
             go_back(s)
             hide(mut s)
             let c = s.screens[s.over]
-            if drips(s, c) && over_bar(s.prefs, c) is .Some(at) { let k = basin_of(s.prefs, c).k; splash(mut s.screens[s.over].blood, at, k) }
+            if drips(s, c) && over_bar(s.prefs, c) is .Some(at) { splash(mut s.screens[s.over].blood, at, basin_of(s.prefs, c)) }
         }
         .Still => {}
         .OpenPanel(p) => open_panel(mut s, p)
@@ -376,11 +379,11 @@ fn update(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Win, Native, s
         .Step(by) => {
             // The arrows move the choice when there is one, and scroll otherwise. Page up and down always scroll.
             let count = talk_choices(s.prompt, s.ask).len()
-            if s.prompt.talking && count > 0 && (by == 1 || by == -1) { step_choice(mut s.prompt, count, by) }
+            if s.prompt.talking && count > 0 && (by == 1 || by == -1) { step_choice(mut s.prompt, count, by, grows_up(s.prefs.edge)) }
             else if s.prompt.talking { let (lines, _) = talk_lines(s.ask); scroll_reply(mut s.prompt, lines.len(), talk_rows(s.ask), by.to_f32() * SCROLL_STEP) }
             else {
                 if s.prompt.hits.is_empty() && by == 1 { s.prompt.recent = true; find_hits(mut s.prompt, s.ask) }
-                step_choice(mut s.prompt, s.prompt.hits.len(), by)
+                step_choice(mut s.prompt, s.prompt.hits.len(), by, false)
                 s.prompt.browsing = true
             }
         }
@@ -444,36 +447,47 @@ fn update(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Win, Native, s
     }
 }
 
-/// Reserves the space for the bar on a screen, so maximized windows stop below it.
+/// Reserves the space for the bar on a screen, so maximized windows stop at it.
 fn dock(mut s: State, n: u64) needs { Win } {
-    let tall = px_of(s.screens[n], whole_h(s.prefs, s.screens[n]) + gap_h(s.prefs, s.screens[n]))
-    let top = reserve_top(s.screens[n].hwnd, s.screens[n].area, tall)
-    s.screens[n].top = top.to_f32() / s.screens[n].scale
+    let deep = px_of(s.screens[n], whole_h(s.prefs, s.screens[n]) + gap_h(s.prefs, s.screens[n]))
+    let got = reserve(s.screens[n].hwnd, s.screens[n].area, s.prefs.edge, deep)
+    sit(mut s.screens[n], got, s.prefs.edge)
     s.screens[n].loose = false
+}
+
+/// Moves a screen's bar in to where Windows put it. Another bar may already be on that edge.
+fn sit(mut c: Screen, got: Rect, e: Edge) {
+    let (a, k) = (c.area, c.scale)
+    match e {
+        .Top => { c.top = got.top.to_f32() / k; c.height = (a.bottom - got.top).to_f32() / k }
+        .Bottom => { c.top = a.top.to_f32() / k; c.height = (got.bottom - a.top).to_f32() / k }
+        .Left => { c.left = got.left.to_f32() / k; c.width = (a.right - got.left).to_f32() / k }
+        .Right => { c.left = a.left.to_f32() / k; c.width = (got.right - a.left).to_f32() / k }
+    }
 }
 
 /// Which windows are open, and where.
 fn lay_windows(s: State, mut sh: ui.app.Shell<Pane, Msg>) {
     for n in 0..s.screens.len() {
         let c = s.screens[n]
-        let whole = whole_h(s.prefs, c)
+        let (bar, shade) = (bar_window(s.prefs, c), shade_window(s.prefs, c))
         // Clicks go through it to the windows below.
         sh.window_with(.Shade(n), shade_title(n), ui.app.WindowSpec { kind: .FloatingPanel {
-            size: ui.app.Size { w: whole_pt(c.width), h: whole_pt(whole + gap_h(s.prefs, c)) }
-            origin: .Some(ui.app.Point { x: c.left, y: c.top })
+            size: ui.app.Size { w: shade.w, h: shade.h }
+            origin: .Some(ui.app.Point { x: shade.x, y: shade.y })
             focus: .NoKey, ignores_mouse: true, close: .Close, visible: !c.hidden
         } })
         sh.window_with(.Bar(n), bar_title(n), ui.app.WindowSpec { kind: .FloatingPanel {
-            size: ui.app.Size { w: whole_pt(c.width), h: whole_pt(whole) }
-            origin: .Some(ui.app.Point { x: c.left, y: c.top - spare_h(s.prefs, c) })
+            size: ui.app.Size { w: bar.w, h: bar.h }
+            origin: .Some(ui.app.Point { x: bar.x, y: bar.y })
             focus: .NoKey, close: .Close, visible: !c.hidden
         } })
     }
     if !(s.popup is .None) {
-        let (x, w, h) = popup_frame(s)
+        let (x, y, w, h) = popup_frame(s)
         sh.window_with(.Popup, POPUP_TITLE, ui.app.WindowSpec { kind: .FloatingPanel {
             size: ui.app.Size { w, h }
-            origin: .Some(ui.app.Point { x, y: popup_top(s) })
+            origin: .Some(ui.app.Point { x, y })
             // It opens with the main screen's scale. With another one it isn't in its place until later.
             focus: .NoKey, close: .Close, visible: s.popup_hwnd != 0 || s.screens[s.at].scale == s.screens[0].scale
         } })

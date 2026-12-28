@@ -107,15 +107,18 @@ fn watch_panel(mut s: State, step: i64) needs { Win, Native } {
     take_networks(mut s.quick, networks_text(0))
 }
 
-/// Lists the tray icons below the arrow at `x`. Apps open their menus next to where it is.
+/// Lists the tray icons next to the arrow at `x` on the bar. Apps open their menus next to where it is.
 fn open_tray(mut s: State, x: i64) needs { Native } {
     let open = s.popup is .TrayList(_)
     hide(mut s)
     if open || s.tray.is_empty() { return }
     name_tray(mut s)
-    let w = scaled(s.prefs, 22)
+    let w = tray_w(s.prefs)
     let c = s.screens[s.over]
-    for t in s.tray { Native.tray_place(t.key, px_of(c, c.left + x.to_f32() - w / 2.0), px_of(c, c.top), px_of(c, w), px_of(c, whole_h(s.prefs, c))) }
+    let b = bar_spot(s.prefs, c)
+    let at = start_of(s.prefs, c) + x.to_f32() - w / 2.0
+    let arrow = if upright(s.prefs.edge) { Spot { y: at, h: w, ..b } } else { Spot { x: at, w, ..b } }
+    for t in s.tray { Native.tray_place(t.key, px_of(c, arrow.x), px_of(c, arrow.y), px_of(c, arrow.w), px_of(c, arrow.h)) }
     show(mut s, .TrayList(x), true)
 }
 

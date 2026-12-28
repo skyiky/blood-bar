@@ -23,6 +23,8 @@ namespace bar
     popups: bool = true
     /// They don't for now. This is switched where the notifications are.
     quiet: bool = false
+    /// The edge of the screen the bar is on.
+    edge: Edge = .Top
 }
 
 @derive(Copy, Eq) enum Size { Bar, Spacing }
@@ -117,6 +119,19 @@ fn end_w(p: Prefs) -> f32 { scaled(p, 20) }
 /// Where the first app button starts: after Task View and a gap.
 fn apps_x(p: Prefs) -> f32 { end_w(p) + cell_w(p) + scaled(p, 10) }
 fn text_pt(p: Prefs) -> f32 { std.num.max(10, (p.height * 13 + FULL_SIZE / 2) / FULL_SIZE).to_f32() }
+/// Five letters, such as a time, fit across an upright bar.
+fn narrow_pt(p: Prefs) -> f32 { std.f32.min(text_pt(p), (bar_h(p) - 2.0) / (5.0 * LETTER)) }
+/// How long the arrow, a widget and the clock are there.
+fn tray_w(p: Prefs) -> f32 { scaled(p, 22) }
+fn part_h(p: Prefs) -> f32 { scaled(p, 28) }
+fn clock_h(p: Prefs) -> f32 { scaled(p, 50) }
+/// The space after the lamp's, for everything there.
+fn tail_w(p: Prefs) -> f32 {
+    if upright(p.edge) { tray_w(p) + part_h(p) * 3.0 + clock_h(p) + desktop_w(p) + scaled(p, 26) }
+    else { RIGHT_W * text_pt(p) / 12.0 + scaled(p, 38) + end_w(p) }
+}
+/// The button at the very end, which shows the desktop.
+fn desktop_w(p: Prefs) -> f32 { 10.0 + end_w(p) }
 fn badge_w(p: Prefs) -> f32 { std.f32.max(10.0, scaled(p, 12)) }
 
 fn size_key(size: Size) -> str { match size { .Bar => "height", .Spacing => "spacing" } }
@@ -141,7 +156,7 @@ fn saved_toggles() -> Vec<Toggle> { [.Creatures, .Color, .Motion, .Unread, .Titl
 
 /// One "name=value" line each.
 fn prefs_text(p: Prefs) -> str {
-    let out = ""
+    let out = "edge=${edge_key(p.edge)}\n"
     for size in all_sizes() { out.push("${size_key(size)}=${size_of(p, size)}\n") }
     for t in saved_toggles() { out.push("${toggle_key(t)}=${if is_on(p, t) { "on" } else { "off" }}\n") }
     out
@@ -153,6 +168,7 @@ fn parse_prefs(text: str) -> Prefs {
     for line in text.lines() {
         let parts = line.trim().split("=")
         if parts.len() != 2 { continue }
+        if parts[0] == "edge" { for e in all_edges() { if parts[1] == edge_key(e) { p.edge = e } } }
         for size in all_sizes() {
             if parts[0] == size_key(size) { p = resized(p, size, std.num.parse_i64(parts[1]) ?? size_of(p, size)) }
         }
@@ -164,10 +180,11 @@ fn parse_prefs(text: str) -> Prefs {
 }
 
 /// A row of the panel. `gap` puts a line above it.
-enum PrefRow { Slider { size: Size, label: str }, Switch { toggle: Toggle, label: str, gap: bool }, Reset }
+enum PrefRow { Position, Slider { size: Size, label: str }, Switch { toggle: Toggle, label: str, gap: bool }, Reset }
 
 fn pref_rows() -> Vec<PrefRow> {
     [
+        .Position
         .Slider { size: .Bar, label: "Size" }
         .Slider { size: .Spacing, label: "Spacing" }
         .Switch { toggle: .Creatures, label: "Creatures instead of app icons", gap: true }
@@ -242,9 +259,24 @@ fn draw_check(label: str, on: bool, idle: bool, key: str, mut v: ui.View<Msg>) {
     }
 }
 
+/// The edges to choose from, next to each other.
+fn draw_position(now: Edge, i: u64, mut v: ui.View<Msg>) {
+    let text = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0xc8c8cc, 1.0)), font: mono() })
+    v.row_ix(i, ui.Box { h: .Fixed(ROW_H), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+        v.text("label", "Position", text)
+        v.space()
+        for e in all_edges() {
+            let cell = v.style(if e == now { ui.Style { bg: .Some(ui.Color.from_rgb(0x561220, 1.0)), corners: .Sharp } } else { ui.Style { hover_bg: .Some(ui.Color.from_rgb(0x1c1c20, 1.0)), corners: .Sharp } })
+            let word = v.style(ui.Style { color: .Some(if e == now { white() } else { quiet() }), hover_color: .Some(white()), inherit_hover: true, font: mono() })
+            v.row(edge_key(e), ui.Box { w: .Hug, h: .Fixed(ROW_H - 6.0), align: .Center, pad: ui.Insets.xy(7.0, 0.0), style: cell }) { mut v => v.text("name", edge_label(e), word) }
+            v.on_click(.Dock(e))
+        }
+    }
+}
+
 fn draw_switch(s: State, t: Toggle, label: str, mut v: ui.View<Msg>) {
-    // These three only change creatures.
-    let idle = !s.prefs.creatures && (t is .Color | .Motion | .Unread)
+    // These three only change creatures, and an upright bar is too narrow for a title.
+    let idle = (!s.prefs.creatures && (t is .Color | .Motion | .Unread)) || (upright(s.prefs.edge) && t is .Title)
     draw_check(label, if t == .Login { s.login } else { is_on(s.prefs, t) }, idle, toggle_key(t), mut v)
     if !idle { v.on_click(.Flip(t)) }
 }
@@ -257,6 +289,7 @@ fn draw_prefs(s: State, mut v: ui.View<Msg>) {
             v.col_at("gap", i, ui.Box { h: .Fixed(9.0), justify: .Center }) { mut v => v.rect("rule", ui.Box { h: .Fixed(1.0), style: rule }) }
         }
         match rows[i] {
+            .Position => draw_position(s.prefs.edge, i, mut v)
             .Slider { size, label } => draw_slider(s.prefs, size, label, i, mut v)
             .Switch { toggle, label, .. } => draw_switch(s, toggle, label, mut v)
             .Reset => {

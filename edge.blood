@@ -1,0 +1,139 @@
+/// The edge of the screen the bar is on. Pictures and lengths are worked out as for the top one: along the bar
+/// from its start, and down from the edge of the screen to its rim. This turns them to where the bar is.
+namespace bar
+
+@derive(Copy, Eq) enum Edge { Top, Bottom, Left, Right }
+
+/// A place and a size, in points.
+@derive(Copy, Eq) struct Spot { x: f32, y: f32, w: f32, h: f32 }
+
+fn all_edges() -> Vec<Edge> { [.Top, .Bottom, .Left, .Right] }
+fn edge_label(e: Edge) -> str { match e { .Top => "Top", .Bottom => "Bottom", .Left => "Left", .Right => "Right" } }
+fn edge_key(e: Edge) -> str { std.text.ascii_lower_str(edge_label(e)) }
+
+/// The bar runs down the screen instead of across it.
+fn upright(e: Edge) -> bool { e is .Left | .Right }
+
+/// How long the bar is, and where it starts on the screen.
+fn long_of(p: Prefs, c: Screen) -> f32 { if upright(p.edge) { c.height } else { c.width } }
+fn start_of(p: Prefs, c: Screen) -> f32 { if upright(p.edge) { c.top } else { c.left } }
+
+/// The outer part of the screen along the bar's edge, this deep.
+fn strip_of(p: Prefs, c: Screen, deep: f32) -> Spot {
+    match p.edge {
+        .Top => Spot { x: c.left, y: c.top, w: c.width, h: deep }
+        .Bottom => Spot { x: c.left, y: c.top + c.height - deep, w: c.width, h: deep }
+        .Left => Spot { x: c.left, y: c.top, w: deep, h: c.height }
+        .Right => Spot { x: c.left + c.width - deep, y: c.top, w: deep, h: c.height }
+    }
+}
+
+fn bar_spot(p: Prefs, c: Screen) -> Spot { strip_of(p, c, whole_h(p, c)) }
+
+/// The bar's window. What's empty in it is off the screen.
+fn bar_window(p: Prefs, c: Screen) -> Spot {
+    let b = bar_spot(p, c)
+    let (w, h) = (whole_pt(b.w), whole_pt(b.h))
+    Spot { x: if p.edge is .Left { b.x + b.w - w } else { b.x }, y: if p.edge is .Top { b.y + b.h - h } else { b.y }, w, h }
+}
+
+/// The window of the bar's shadow.
+fn shade_window(p: Prefs, c: Screen) -> Spot {
+    let b = strip_of(p, c, whole_h(p, c) + gap_h(p, c))
+    Spot { w: whole_pt(b.w), h: whole_pt(b.h), ..b }
+}
+
+/// `x` moved between these, or to the first if there's no space between them.
+fn inside(x: f32, from: f32, to: f32) -> f32 { std.f32.max(from, std.f32.min(x, to)) }
+
+/// Where something this large goes next to the bar, `gap` from it, with its middle at `middle` along the bar. It
+/// stays on the screen.
+fn next_to(p: Prefs, c: Screen, middle: f32, w: f32, h: f32, gap: f32) -> (f32, f32) {
+    let b = bar_spot(p, c)
+    let x = match p.edge { .Left => b.x + b.w + gap, .Right => b.x - gap - w, _ => inside(middle - w / 2.0, c.left + 4.0, c.left + c.width - w - 4.0) }
+    let y = match p.edge { .Top => b.y + b.h + gap, .Bottom => b.y - gap - h, _ => inside(middle - h / 2.0, c.top + 4.0, c.top + c.height - h - 4.0) }
+    (x, y)
+}
+
+/// The widest something next to the bar can be.
+fn room_beside(p: Prefs, c: Screen) -> f32 { c.width - 8.0 - if upright(p.edge) { whole_h(p, c) } else { 0.0 } }
+
+/// The middle of an app's button, without the rim. `shift` is how far it is from its place, counted in buttons.
+fn app_middle(p: Prefs, c: Screen, i: u64, shift: f32) -> (f32, f32) {
+    let (at, deep, b) = (cell_center(p, c, i) + cell_w(p) * shift, bar_h(p) / 2.0, bar_spot(p, c))
+    match p.edge { .Top => (at, b.y + deep), .Bottom => (at, b.y + b.h - deep), .Left => (b.x + deep, at), .Right => (b.x + b.w - deep, at) }
+}
+
+/// How far a point of the bar is from the nearer end, and from the rim. `x` and `y` start at the upper left corner.
+fn on_bar(e: Edge, x: f32, y: f32, w: f32, h: f32) -> (f32, f32) {
+    match e {
+        .Top => (std.f32.min(x, w - x), h - y)
+        .Bottom => (std.f32.min(x, w - x), y)
+        .Left => (std.f32.min(y, h - y), w - x)
+        .Right => (std.f32.min(y, h - y), x)
+    }
+}
+
+// ---------------------------------------------------------------- pictures
+
+fn turned_size(w: u64, h: u64, e: Edge) -> (u64, u64) { if upright(e) { (h, w) } else { (w, h) } }
+
+/// A picture that's `w` wide and `h` high as it was drawn for the top.
+fn turned_px(px: Vec<u8>, w: u64, h: u64, e: Edge) -> Vec<u8> {
+    if e is .Top { return px.clone() }
+    let out = std.Vec.filled<u8>(px.len(), 0)
+    for y in 0..h {
+        for x in 0..w {
+            let to = match e { .Bottom => (h - 1 - y) * w + x, .Left => x * h + y, .Right => x * h + h - 1 - y, .Top => y * w + x }
+            for i in 0..4u64 { out[to * 4 + i] = px[(y * w + x) * 4 + i] }
+        }
+    }
+    out
+}
+
+/// The same for boxes, in a picture that's `h` high.
+fn turned_tiles(tiles: Vec<Tile>, h: u64, e: Edge) -> Vec<Tile> {
+    let out: Vec<Tile> = []
+    for t in tiles {
+        out.push(match e {
+            .Top => t
+            .Bottom => Tile { y: h - t.y - t.h, ..t }
+            .Left => Tile { x: t.y, y: t.x, w: t.h, h: t.w, ink: t.ink }
+            .Right => Tile { x: h - t.y - t.h, y: t.x, w: t.h, h: t.w, ink: t.ink }
+        })
+    }
+    out
+}
+
+// ---------------------------------------------------------------- drawing
+
+/// A row along the bar, or a column if that's upright. `long` is its length, and it's as deep as there's space for.
+@inline
+fn lane(e: Edge, key: str, long: ui.Sizing, b: ui.Box, mut v: ui.View<Msg>, body: |mut ui.View<Msg>| -> ()) {
+    let g = if upright(e) { v.open_col(key, ui.Box { w: .Fill, h: long, ..b }) } else { v.open_row(key, ui.Box { w: long, h: .Fill, ..b }) }
+    body(mut v)
+    v.end(move g)
+}
+
+/// Space along the bar.
+fn skip(e: Edge, key: str, long: f32, mut v: ui.View<Msg>) { if upright(e) { v.spacer(key, .Fixed(1.0), .Fixed(long)) } else { v.spacer(key, .Fixed(long), .Fixed(1.0)) } }
+
+/// Space inside of a lane, at its start and its end.
+fn lane_pad(e: Edge, start: f32, end: f32) -> ui.Insets {
+    if upright(e) { ui.Insets { left: 0.0, top: start, right: 0.0, bottom: end } } else { ui.Insets { left: start, top: 0.0, right: end, bottom: 0.0 } }
+}
+
+/// Puts something on the bar next to its rim, which stays free.
+@inline
+fn off_rim(p: Prefs, c: Screen, key: str, mut v: ui.View<Msg>, body: |mut ui.View<Msg>| -> ()) {
+    let rim = edge_h(p, c)
+    let pad = match p.edge {
+        .Top => ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: rim }
+        .Bottom => ui.Insets { left: 0.0, top: rim, right: 0.0, bottom: 0.0 }
+        .Left => ui.Insets { left: 0.0, top: 0.0, right: rim, bottom: 0.0 }
+        .Right => ui.Insets { left: rim, top: 0.0, right: 0.0, bottom: 0.0 }
+    }
+    let g = v.open_stack(key, ui.Box { h: .Fill, pad })
+    body(mut v)
+    v.end(move g)
+}

@@ -312,13 +312,20 @@ static DWORD WINAPI power_thread(void *arg) {
         else SetSuspendState(FALSE, FALSE, FALSE);
         return 0;
     }
+    if (what == 4) { SetSuspendState(TRUE, FALSE, FALSE); return 0; }
     // Apps with unsaved work can still stop this.
     ExitWindowsEx(what == 2 ? EWX_REBOOT | EWX_RESTARTAPPS : EWX_POWEROFF | EWX_HYBRID_SHUTDOWN | EWX_RESTARTAPPS,
                   SHTDN_REASON_MAJOR_OTHER | SHTDN_REASON_FLAG_PLANNED);
     return 0;
 }
 
-// 0 locks, 1 sleeps, 2 restarts, 3 shuts down.
+// Whether hibernation is turned on.
+uint32_t bar_hibernates(void) {
+    SYSTEM_POWER_CAPABILITIES c = {0};
+    return GetPwrCapabilities(&c) && c.SystemS4 && c.HiberFilePresent;
+}
+
+// 0 locks, 1 sleeps, 2 restarts, 3 shuts down, 4 hibernates.
 void bar_power(uint32_t what) {
     HANDLE t = CreateThread(NULL, 0, power_thread, (void *)(intptr_t)what, 0, NULL);
     if (t) CloseHandle(t);

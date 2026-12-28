@@ -13,10 +13,11 @@ struct Screen {
     /// All of it, in pixels.
     area: Rect = Rect {}
     scale: f32 = 1.0
-    /// Where the bar is, in points of this screen.
+    /// The space for the bar and what opens next to it, in points of this screen. The bar is along one edge of it.
     left: f32 = 0.0
     width: f32 = 0.0
     top: f32 = 0.0
+    height: f32 = 0.0
     /// The bar's window and its shadow's.
     hwnd: u64 = 0
     shade_hwnd: u64 = 0
@@ -63,6 +64,14 @@ fn read_monitors(raw: Vec<i32>, count: u64) -> Vec<Monitor> {
     out
 }
 
+/// Gives a screen's bar all of its screen, before anything is known about other bars there.
+fn take_all(mut c: Screen) {
+    c.left = c.area.left.to_f32() / c.scale
+    c.width = (c.area.right - c.area.left).to_f32() / c.scale
+    c.top = c.area.top.to_f32() / c.scale
+    c.height = (c.area.bottom - c.area.top).to_f32() / c.scale
+}
+
 /// Has a bar for each of these screens. Returns the windows of the bars that are no longer needed.
 fn fit_screens(mut s: State, found: Vec<Monitor>) -> Vec<u64> {
     let gone: Vec<u64> = []
@@ -76,13 +85,19 @@ fn fit_screens(mut s: State, found: Vec<Monitor>) -> Vec<u64> {
             moved = true
             s.screens[n].area = p.area
             s.screens[n].scale = p.scale
-            s.screens[n].top = p.area.top.to_f32() / p.scale
+            take_all(mut s.screens[n])
             s.screens[n].loose = true
             s.screens[n].blood = Blood {}
             redraw_icons(mut s, n)
         }
-        s.screens[n].left = p.work.left.to_f32() / p.scale
-        s.screens[n].width = (p.work.right - p.work.left).to_f32() / p.scale
+        // It's between the bars of other programs at its ends.
+        if upright(s.prefs.edge) {
+            s.screens[n].top = p.work.top.to_f32() / p.scale
+            s.screens[n].height = (p.work.bottom - p.work.top).to_f32() / p.scale
+        } else {
+            s.screens[n].left = p.work.left.to_f32() / p.scale
+            s.screens[n].width = (p.work.right - p.work.left).to_f32() / p.scale
+        }
     }
     if moved {
         s.refits += 1
@@ -197,12 +212,12 @@ fn px_of(c: Screen, points: f32) -> i32 { std.f32.round(points * c.scale).to_i32
 /// Puts every window where it belongs, which Blood can't do across screens with different scales.
 fn place_windows(s: State) needs { Native } {
     for c in s.screens {
-        let whole = whole_h(s.prefs, c)
-        place_on(c, c.hwnd, c.left, c.top - spare_h(s.prefs, c), whole_pt(c.width), whole_pt(whole))
-        place_on(c, c.shade_hwnd, c.left, c.top, whole_pt(c.width), whole_pt(whole + gap_h(s.prefs, c)))
+        let (bar, shade) = (bar_window(s.prefs, c), shade_window(s.prefs, c))
+        place_on(c, c.hwnd, bar.x, bar.y, bar.w, bar.h)
+        place_on(c, c.shade_hwnd, shade.x, shade.y, shade.w, shade.h)
         if c.hwnd != 0 { Native.keep_inside(c.hwnd, c.area.left, c.area.top, c.area.right, c.area.bottom) }
     }
-    if s.popup_hwnd != 0 && !(s.popup is .None) { let (x, w, h) = popup_frame(s); place_on(s.screens[s.at], s.popup_hwnd, x, popup_top(s), w, h) }
+    if s.popup_hwnd != 0 && !(s.popup is .None) { let (x, y, w, h) = popup_frame(s); place_on(s.screens[s.at], s.popup_hwnd, x, y, w, h) }
     place_panel(s)
 }
 
@@ -215,5 +230,6 @@ fn place_panel(s: State) needs { Native } {
     // The window ends where the launcher does, so clicks next to it reach what's there.
     if s.prompt.solid_w == 0.0 { return }
     let (left, wide) = prompt_at(s, s.prompt.solid_w)
-    Native.keep_inside(s.panel_hwnd, px_of(c, x + left), px_of(c, y), px_of(c, x + left + wide), px_of(c, y + s.prompt.solid_h))
+    let top = y + prompt_drop(s, s.prompt.solid_h)
+    Native.keep_inside(s.panel_hwnd, px_of(c, x + left), px_of(c, top), px_of(c, x + left + wide), px_of(c, top + s.prompt.solid_h))
 }

@@ -23,7 +23,7 @@ fn take_hit(mut s: State, k: u64) needs { Win, Native, std.sys.Env } {
         .Power(p) => {
             let sure = !(p is .Restart | .ShutDown) || (s.prompt.armed is .Some(a) && a == p)
             if !sure { s.prompt.armed = .Some(p); s.prompt.at = .Some(k); return }
-            Native.power(match p { .Lock => 0, .Sleep => 1, .Restart => 2, .ShutDown => 3 })
+            Native.power(match p { .Lock => 0, .Sleep => 1, .Restart => 2, .ShutDown => 3, .Hibernate => 4 })
         }
         .App(i) => Native.launch(std.bytes.of_str(s.prompt.apps[i].id), std.bytes.of_str(s.prompt.apps[i].exe), 0)
         .Files => Native.open(std.bytes.of_str("search-ms:query=${url_text(query)}"))
@@ -110,6 +110,7 @@ fn load_launches(mut s: State) needs { Native } {
     let rev = Native.apps_rev()
     if rev == s.prompt.rev || (s.panel is .Prompt && !s.prompt.apps.is_empty()) { return }
     s.prompt.rev = rev
+    s.prompt.hibernates = Native.hibernates() != 0
     let buf = std.Vec.filled<u8>(262144, 0)
     let n = Native.apps_list(mut buf)
     s.prompt.apps = parse_launches(text_of(buf, n))

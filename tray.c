@@ -86,6 +86,7 @@ static ULONGLONG g_announce_at, g_told_at;
 static HWINEVENTHOOK g_watch;
 static struct { HWND hwnd; ULONGLONG at; int left; } g_asks[MAX_ASKS]; // apps to ask for their icon again
 static RECT g_bar; // where the bar is on the main screen
+static UINT g_edge = ABE_TOP; // and which edge that is
 static volatile LONG g_hide; // keep the Windows taskbar hidden
 static volatile bool g_aside; // the front window is letting the bar talk to Explorer
 
@@ -218,7 +219,7 @@ static bool on_edge(const EdgeMessage *m, LRESULT *r) {
     if (m->op != ABM_GETTASKBARPOS) return false;
     EdgeMessage *out = SHLockShared((HANDLE)(uintptr_t)m->memory, m->pid);
     if (!out) return false;
-    out->edge = ABE_TOP;
+    out->edge = g_edge;
     out->rc = g_bar;
     SHUnlockShared(out);
     return true;
@@ -441,7 +442,7 @@ uint64_t bar_app_bar(uint32_t msg, APPBARDATA *data) {
     if (g_front) SetWindowPos(g_front, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     uint64_t r = SHAppBarMessage(msg, data);
     MONITORINFO info = {.cbSize = sizeof info};
-    if (msg == ABM_SETPOS && GetMonitorInfoW(MonitorFromRect(&data->rc, MONITOR_DEFAULTTONEAREST), &info) && info.dwFlags & MONITORINFOF_PRIMARY) g_bar = data->rc;
+    if (msg == ABM_SETPOS && GetMonitorInfoW(MonitorFromRect(&data->rc, MONITOR_DEFAULTTONEAREST), &info) && info.dwFlags & MONITORINFOF_PRIMARY) { g_bar = data->rc; g_edge = data->uEdge; }
     if (g_front)
         SetWindowPos(g_front, HWND_TOPMOST, g_bar.left, g_bar.top, g_bar.right - g_bar.left, g_bar.bottom - g_bar.top, SWP_NOACTIVATE);
     g_aside = false;

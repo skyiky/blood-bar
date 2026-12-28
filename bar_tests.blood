@@ -64,13 +64,13 @@ test "each widget has its own menu, opened under it" {
     show(mut s, .WidgetMenu(.Volume, 500), true)
     let items = menu_items(s)
     assert items.len() == 3 && items[0].label == "Mute" && items[0].msg == .Mute
-    let (x, w, _) = popup_frame(s)
+    let (x, _, w, _) = popup_frame(s)
     assert x + w / 2.0 == 500.0
     s.status.muted = 1
     assert menu_items(s)[0].label == "Unmute"
     // At the end of the bar, it stays on screen.
     show(mut s, .WidgetMenu(.Clock, 990), true)
-    let (x2, w2, _) = popup_frame(s)
+    let (x2, _, w2, _) = popup_frame(s)
     assert x2 + w2 <= 1000.0 && menu_items(s)[0].msg == .Open(.Time)
 }
 
@@ -212,10 +212,10 @@ test "eyes follow the pointer" {
 }
 
 test "preferences survive saving, and bad values are ignored" {
-    let p = Prefs { height: 40, spacing: 12, color: false, unread: true, title: true }
+    let p = Prefs { height: 40, spacing: 12, color: false, unread: true, title: true, edge: .Left }
     assert parse_prefs(prefs_text(p)) == p
     assert parse_prefs("") == Prefs {}
-    assert parse_prefs("height=abc\nnonsense\ntitle=shown\ntray=off\ncolor=maybe\nicon=40\n") == Prefs {}
+    assert parse_prefs("height=abc\nnonsense\ntitle=shown\ntray=off\ncolor=maybe\nicon=40\nedge=middle\n") == Prefs {}
     assert parse_prefs("height=999\nspacing=-5") == Prefs { height: MAX_HEIGHT, spacing: 0 }
 }
 
@@ -305,6 +305,14 @@ test "the PC can be locked or shut down by typing it" {
     assert hit_label(p, Ask {}, p.hits[0]) == "Restart now?"
 }
 
+test "the PC can be hibernated by typing it, if Windows allows it, and saying hi doesn't" {
+    let p = sample_prompt()
+    assert typed(mut p, "hibernate") == "Ask OpenCode"
+    p.hibernates = true
+    assert typed(mut p, "hib") == "Hibernate" && typed(mut p, "hibernate") == "Hibernate" && typed(mut p, "sleep") == "Sleep"
+    assert typed(mut p, "hi") == "Ask OpenCode" && !p.hits.contains(.Power(.Hibernate))
+}
+
 const SESSIONS: str = "{\"data\":[{\"id\":\"ses_1\",\"projectID\":\"p\",\"cost\":0.5,\"title\":\"Fix the bar\",\"time\":{\"created\":1},\"location\":{\"directory\":\"D:\\\\source\"}},{\"id\":\"ses_2\",\"title\":\"Nightly\",\"location\":{\"directory\":\"C:\\\\Users\\\\d\\\\AppData\\\\Local\\\\Watch\"}},{\"id\":\"ses_3\",\"title\":\"Notes\",\"location\":{\"directory\":\"D:\\\\notes\"}},{\"id\":\"ses_4\",\"title\":\"Again\",\"location\":{\"directory\":\"D:\\\\source\"}}],\"cursor\":{\"next\":\"x\"}}\n"
 
 test "an empty box lists recent sessions when asked to, and Tab goes through their folders" {
@@ -335,14 +343,20 @@ test "arrow keys stay inside the list" {
     let p = sample_prompt()
     p.recent = true
     take_past(mut p, Ask {}, SESSIONS)
-    step_choice(mut p, p.hits.len(), -1)
+    step_choice(mut p, p.hits.len(), -1, false)
     assert p.at is .None
-    step_choice(mut p, p.hits.len(), 1)
+    step_choice(mut p, p.hits.len(), 1, false)
     assert p.at == .Some(0)
-    step_choice(mut p, p.hits.len(), 99)
+    step_choice(mut p, p.hits.len(), 99, false)
     assert p.at == .Some(2)
-    step_choice(mut p, p.hits.len(), -99)
+    step_choice(mut p, p.hits.len(), -99, false)
     assert p.at == .Some(0)
+    // Over a bar at the bottom, the choices are above the text field.
+    p.at = .None
+    step_choice(mut p, p.hits.len(), -1, true)
+    assert p.at == .Some(2)
+    step_choice(mut p, p.hits.len(), -1, true)
+    assert p.at == .Some(1)
 }
 
 test "a long answer scrolls and stops at both ends" {
@@ -745,11 +759,11 @@ test "the blood stops when the pointer leaves, and when it rests" {
 test "a click spatters around the pointer, then all of it runs down and dries" {
     let b = Blood {}
     for _ in 0..9 {
-        splash(mut b, (300.0, 20.0), 1.0)
+        splash(mut b, (300.0, 20.0), sample_basin())
         assert b.flowing && b.beads.len() >= SPLASH_BEADS && b.beads.len() <= MAX_BEADS
     }
     b = Blood {}
-    splash(mut b, (300.0, 20.0), 1.0)
+    splash(mut b, (300.0, 20.0), sample_basin())
     for _ in 0..18 { bleed(mut b, .None, sample_basin(), 1.0 / 120.0) }
     let (left, right) = (300.0f32, 300.0f32)
     for p in b.beads { left = std.f32.min(left, p.x); right = std.f32.max(right, p.x) }
@@ -901,7 +915,7 @@ test "Enter alone never allows anything, and typed text can only refuse" {
     assert labels(choices_of(a.needs[0], "wait")) == "Don't allow, and say this|"
     // Going there with the arrows does choose it.
     p = Prompt { talking: true }
-    step_choice(mut p, 3, 1)
+    step_choice(mut p, 3, 1, false)
     assert enter_takes(mut p, n) == .Some(0) && choices_of(n, "")[0].pick is .Once
 }
 
@@ -1041,7 +1055,7 @@ test "blood reddens only the glass around it, and the glass ends up as it was" {
     let g = plain_glass()
     let clean = g.px.clone()
     let b = Blood {}
-    splash(mut b, (300.0, 20.0), 1.0)
+    splash(mut b, (300.0, 20.0), sample_basin())
     for _ in 0..60 { bleed(mut b, .None, sample_basin(), 1.0 / 120.0) }
     let (from, to) = reddened(b.soaked)
     assert from > 0 && from < 200 && to > 200 && to < 600
@@ -1066,7 +1080,7 @@ test "red glass over the clean one looks like glass with blood behind it" {
         polish(mut g, std.Vec.filled<f32>(1280, wet / 1.32), 1.5, 1.0, 0, 1920)
         for x in [300u64, 700, 960] {
             let h = stain_h(45, 1.0)
-            let over = stain(h, 1.0, 0.66 + 0.34 * stain_kind(x.to_f32() / 1920.0).to_f32() / (STAINS - 1).to_f32())
+            let over = stain(.Top, h, 45.0, 1.0, 0.66 + 0.34 * stain_kind(x.to_f32() / 1920.0).to_f32() / (STAINS - 1).to_f32())
             for y in 0..h {
                 let made = mixed_light(shade(clean, x, 45 - h + y), over[y * 4], stain_step(wet_at([wet / 1.32], 0.0)).to_f32() / STAIN_STEPS)
                 assert std.f32.abs(made - shade(g, x, 45 - h + y).to_f32()) <= if i == 0 || i == 4 { 4.0 } else { 16.0 }
@@ -1404,24 +1418,209 @@ test "a screen that stays keeps its bar when others come and go" {
     assert fit_screens(mut s, [monitor(0, 0, 2880, 1800, 1.5), monitor(-1920, 200, 1920, 1080, 1.25)]).is_empty() && !s.screens[1].loose && s.over == 1
 }
 
-test "menus and panels open on the screen in use, and stay inside it" {
+fn overlap(a: Spot, b: Spot) -> bool { a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h }
+fn spot(f: (f32, f32, f32, f32)) -> Spot { Spot { x: f.0, y: f.1, w: f.2, h: f.3 } }
+
+test "menus and panels open on the screen in use, inside it and next to the bar, on every edge" {
     let s = three_screens()
-    for n in 0..3u64 {
-        s.over = n
-        let c = s.screens[n]
-        for popup in [Popup.BarMenu(0), Popup.BarMenu(5000), Popup.Prefs(300), Popup.Tip(1)] {
-            show(mut s, popup, true)
-            let (x, w, _) = popup_frame(s)
-            assert s.at == n && x >= c.left && x + w <= c.left + c.width && popup_top(s) > c.top
+    for e in all_edges() {
+        set_prefs(mut s, Prefs { edge: e })
+        for n in 0..3u64 {
+            s.over = n
+            let c = s.screens[n]
+            let (all, bar) = (Spot { x: c.left, y: c.top, w: c.width, h: c.height }, bar_spot(s.prefs, c))
+            for popup in [Popup.BarMenu(0), Popup.BarMenu(700), Popup.BarMenu(5000), Popup.Tip(1), Popup.WidgetMenu(.Clock, 5000)] {
+                show(mut s, popup, true)
+                let at = spot(popup_frame(s))
+                assert s.at == n && within(at, all) && !overlap(at, bar)
+            }
+            hide(mut s)
+            assert s.at == n
+            for panel in [Panel.Prompt, Panel.Quick, Panel.Day] {
+                s.panel = panel
+                let at = spot(panel_frame(s))
+                assert within(at, all) && !overlap(at, bar)
+            }
+            s.panel = .None
         }
-        hide(mut s)
-        assert s.at == n
-        for panel in [Panel.Prompt, Panel.Quick, Panel.Day] {
-            s.panel = panel
-            let (x, y, w, _) = panel_frame(s)
-            assert x >= c.left && x + w <= c.left + c.width && y >= c.top
+    }
+}
+
+fn within(a: Spot, b: Spot) -> bool { a.x >= b.x && a.y >= b.y && a.x + a.w <= b.x + b.w + 0.01 && a.y + a.h <= b.y + b.h + 0.01 }
+
+test "the bar is along the chosen edge of every screen, and only empty space of its window is off it" {
+    let s = three_screens()
+    for e in all_edges() {
+        for height in [MIN_HEIGHT, 44, MAX_HEIGHT] {
+            set_prefs(mut s, Prefs { edge: e, height })
+            for c in s.screens {
+                let (b, w, shade) = (bar_spot(s.prefs, c), bar_window(s.prefs, c), shade_window(s.prefs, c))
+                let (right, bottom) = (c.area.right, c.area.bottom)
+                assert (px_of(c, b.x) == c.area.left) == !(e is .Right) && (px_of(c, b.y) == c.area.top) == !(e is .Bottom)
+                assert (px_of(c, b.x + b.w) == right) == !(e is .Left) && (px_of(c, b.y + b.h) == bottom) == !(e is .Top)
+                assert within(b, w) && w.w % 4.0 == 0.0 && w.h % 4.0 == 0.0 && within(b, shade)
+                // The bar ends where the window does, so its rim isn't cut off or moved.
+                let (inner, outer_edge) = match e { .Top => (w.y + w.h, b.y + b.h), .Bottom => (w.y, b.y), .Left => (w.x + w.w, b.x + b.w), .Right => (w.x, b.x) }
+                assert std.f32.abs(inner - outer_edge) < 0.01
+            }
         }
-        s.panel = .None
+    }
+}
+
+test "Windows gives the bar its place, also when another one is on that edge" {
+    let area = Rect { left: 0, top: 0, right: 2880, bottom: 1800 }
+    assert outer(area, .Top, 68) == Rect { bottom: 68, ..area } && outer(area, .Bottom, 68) == Rect { top: 1732, ..area }
+    assert outer(area, .Left, 68) == Rect { right: 68, ..area } && outer(area, .Right, 68) == Rect { left: 2812, ..area }
+    for e in all_edges() {
+        let c = Screen { area, scale: 1.5 }
+        take_all(mut c)
+        // 30 pixels are taken.
+        let got = outer(match e { .Top => Rect { top: 30, ..area }, .Bottom => Rect { bottom: 1770, ..area }, .Left => Rect { left: 30, ..area }, .Right => Rect { right: 2850, ..area } }, e, 68)
+        sit(mut c, got, e)
+        let b = bar_spot(Prefs { edge: e }, c)
+        assert match e { .Top => b.y == 20.0, .Bottom => b.y + b.h == 1180.0, .Left => b.x == 20.0, .Right => b.x + b.w == 1900.0 }
+    }
+}
+
+test "the preferences stay where they are, clear of the bar on every edge at any size" {
+    let s = three_screens()
+    for from in all_edges() {
+        for at in [0.0f32, 400.0f32, 5000.0f32] {
+            let c = s.screens[0]
+            let (x, y) = prefs_place(Prefs { edge: from }, c, at)
+            show(mut s, .Prefs(x, y), true)
+            let before = popup_frame(s)
+            for e in all_edges() {
+                set_prefs(mut s, Prefs { edge: e, height: MAX_HEIGHT })
+                assert popup_frame(s) == before && s.popup is .Prefs(_, _) && !overlap(spot(before), bar_spot(s.prefs, s.screens[0]))
+            }
+        }
+    }
+}
+
+test "pictures are turned with their upper side to the edge of the screen" {
+    // Three wide and two high, numbered from the upper left.
+    let px: Vec<u8> = []
+    for i in 0..6u8 { for _ in 0..4u64 { px.push(i) } }
+    for t in [(Edge.Top, [0u8, 1, 2, 3, 4, 5]), (Edge.Bottom, [3u8, 4, 5, 0, 1, 2]), (Edge.Left, [0u8, 3, 1, 4, 2, 5]), (Edge.Right, [3u8, 0, 4, 1, 5, 2])] {
+        let out = turned_px(px, 3, 2, t.0)
+        for i in 0..6u64 { assert out[i * 4] == t.1[i] && out[i * 4 + 3] == t.1[i] }
+    }
+    // Boxes end up where the pixels do.
+    let g = plain_glass()
+    for e in all_edges() {
+        let (w, _) = turned_size(1920, 45, e)
+        let all = turned_px(g.px, 1920, 45, e)
+        for t in turned_tiles(tiles_of(g.px, 1920, 0, 40), 45, e) { assert ink_at(all, (t.y * w + t.x) * 4) == t.ink && ink_at(all, ((t.y + t.h - 1) * w + t.x + t.w - 1) * 4) == t.ink }
+    }
+}
+
+test "an upright bar has space for everything after the lamp, and a time fits across it" {
+    for e in [Edge.Left, Edge.Right] {
+        let h: i64 = MIN_HEIGHT
+        while h <= MAX_HEIGHT {
+            let p = Prefs { edge: e, height: h }
+            assert narrow_pt(p) * 5.0 * LETTER <= bar_h(p) && narrow_pt(p) >= 8.0 && clock_h(p) >= narrow_pt(p) * 2.6 + scaled(p, 6)
+            let s = State { prefs: p, screens: [Screen { width: 1280.0, height: 720.0 }] }
+            let (x, w) = prompt_spot(s, s.screens[0])
+            assert x >= apps_end(s) && x + w + tail_w(p) <= 720.0
+            h += 2
+        }
+    }
+    assert clock_lines("2026-12-26  09:41") == ("09:41", "12-26") && clock_lines("") == ("", "")
+}
+
+test "the launcher stays next to the lamp on every edge, and grows away from the bar" {
+    let s = three_screens()
+    s.panel = .Prompt
+    s.prompt = sample_prompt()
+    for e in all_edges() {
+        set_prefs(mut s, Prefs { edge: e })
+        s.prompt.query = ""
+        s.prompt.deep = 0.0
+        find_hits(mut s.prompt, s.ask)
+        while grow_prompt(mut s, 0.016) {}
+        let c = s.screens[0]
+        let (b, lamp) = (bar_spot(s.prefs, c), lamp_spot(s, c, 0.0).0 + start_of(s.prefs, c))
+        let small = launcher_now(s)
+        s.prompt.query = "a much longer question than before"
+        find_hits(mut s.prompt, s.ask)
+        while grow_prompt(mut s, 0.016) {}
+        let large = launcher_now(s)
+        assert large.w > small.w && large.h > small.h
+        for at in [small, large] {
+            assert match e {
+                .Top => std.f32.abs(at.y - b.y - b.h - FLOAT_GAP) < 0.7 && std.f32.abs(at.x + at.w / 2.0 - lamp) <= 1.0
+                .Bottom => std.f32.abs(b.y - at.y - at.h - FLOAT_GAP) < 0.7 && std.f32.abs(at.x + at.w / 2.0 - lamp) <= 1.0
+                // The text field is as far down as the lamp.
+                .Left => std.f32.abs(at.x - b.x - b.w - FLOAT_GAP) < 0.7 && std.f32.abs(at.y + FIELD_H / 2.0 - lamp) <= 1.0
+                .Right => std.f32.abs(b.x - at.x - at.w - FLOAT_GAP) < 0.7 && std.f32.abs(at.y + FIELD_H / 2.0 - lamp) <= 1.0
+            }
+        }
+    }
+}
+
+/// Where the launcher is on the screen.
+fn launcher_now(s: State) -> Spot {
+    let ((x, y, _, _), (wide, tall)) = (prompt_frame(s), prompt_now(s))
+    let (left, w) = prompt_at(s, wide)
+    Spot { x: x + left, y: y + prompt_drop(s, tall), w, h: tall }
+}
+
+test "blood runs down an upright bar and off its end, and nothing is left of it" {
+    let basin = Basin { w: 45.0, floor: 1200.0, cell: 1.5, k: 1.0, edge: .Left }
+    let b = Blood {}
+    splash(mut b, (20.0, 300.0), basin)
+    let (frames, lowest): (u64, f32) = (0, 0.0)
+    while b.flowing && frames < 1000 {
+        bleed(mut b, .None, basin, 1.0 / 120.0)
+        for p in b.beads { lowest = std.f32.max(lowest, p.y) }
+        assert b.soaked.is_empty()
+        frames += 1
+    }
+    assert !b.flowing && b.beads.is_empty() && frames < 480 && lowest > 450.0 && lowest < 1200.0
+    // Close to the end it drops off.
+    splash(mut b, (20.0, 1190.0), basin)
+    for _ in 0..200 { bleed(mut b, .None, basin, 1.0 / 120.0); for p in b.beads { assert p.y < 1220.0 } }
+    assert b.beads.is_empty()
+}
+
+test "at the bottom, blood reddens the edge of the screen and not the rim" {
+    let g = Glass { w: 1920, h: 45, cut: cut_of(45.0, 24.0, 20.0), px: std.Vec.filled<u8>(1920 * 45 * 4, 0), edge: .Bottom }
+    let wet = std.Vec.filled<f32>(1280, 1.0)
+    polish(mut g, wet, 1.5, 1.0, 900, 901)
+    let clean = plain_glass()
+    // As it's drawn, the edge of the screen is above and the rim below.
+    assert shade(g, 900, 0) > shade(clean, 900, 0) + 30 && shade(g, 900, 43) == shade(clean, 900, 43)
+    let h = stain_h(45, 1.0)
+    let over = stain(.Bottom, h, 45.0, 1.0, 1.0)
+    assert over[(h - 1) * 4] > 60 && over[0] < 20
+}
+
+test "without space for a sign, a notification opens as a card next to an upright bar" {
+    let s = toast_bar()
+    s.screens[0].height = 1080.0
+    s.prefs.edge = .Left
+    arrive(mut s, [1, 2])
+    watch_toast(mut s, 50, false)
+    assert s.toasts.note.id == 2 && s.popup is .Note && !has_room(s, 0)
+    s.toasts.slide = 1.0
+    assert grown(s, s.screens[0]) == 0.0 && lamp_level(s, 0, 0.0) == LIT_LEVEL
+    let at = spot(popup_frame(s))
+    assert at.x > bar_spot(s.prefs, s.screens[0]).w && at.x < 60.0
+    // It goes away by itself.
+    watch_toast(mut s, TOAST_MS + 50, false)
+    assert s.toasts.leaving && s.popup is .None
+}
+
+test "other bars at the ends of an edge shorten this one" {
+    let area = Rect { left: 0, top: 0, right: 1920, bottom: 1080 }
+    let found: Vec<Monitor> = [Monitor { area, work: Rect { left: 50, top: 30, right: 1900, bottom: 1000 }, scale: 1.0 }]
+    for e in all_edges() {
+        let s = State { prefs: Prefs { edge: e } }
+        let _ = fit_screens(mut s, found)
+        let b = bar_spot(s.prefs, s.screens[0])
+        assert if upright(e) { b.y == 30.0 && b.h == 970.0 } else { b.x == 50.0 && b.w == 1850.0 }
     }
 }
 

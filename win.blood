@@ -63,6 +63,7 @@ extern service Native {
     fn win_key_mine(on: u32) = "bar_win_key_mine"
     fn brightness(level: i32) -> i32 = "bar_brightness"
     fn power(what: u32) = "bar_power"
+    fn hibernates() -> u32 = "bar_hibernates"
     fn wifi_list(scan: u32, mut out: [u8]) -> u64 = "bar_wifi_list"
     fn wifi_radio(on: u32) = "bar_wifi_radio"
     fn wifi_leave() = "bar_wifi_leave"
@@ -167,7 +168,10 @@ const ABM_NEW: u32 = 0
 const ABM_REMOVE: u32 = 1
 const ABM_QUERYPOS: u32 = 2
 const ABM_SETPOS: u32 = 3
+const ABE_LEFT: u32 = 0
 const ABE_TOP: u32 = 1
+const ABE_RIGHT: u32 = 2
+const ABE_BOTTOM: u32 = 3
 const WM_SYSCOMMAND: u32 = 0x112
 const SC_CLOSE: u64 = 0xF060
 const VK_SHIFT: i32 = 0x10
@@ -249,15 +253,20 @@ fn own_window(name: str) -> u64 needs { Win } {
     Win.find_window(class, title)
 }
 
-/// Reserves the top edge of a screen, so maximized windows stop below the bar. Returns the granted top.
-fn reserve_top(hwnd: u64, area: Rect, height_px: i32) -> i32 needs { Win } {
-    let d = AppBarData { hwnd, edge: ABE_TOP }
+/// The outer pixels of an area along an edge, this many deep.
+fn outer(r: Rect, e: Edge, deep: i32) -> Rect {
+    match e { .Top => Rect { bottom: r.top + deep, ..r }, .Bottom => Rect { top: r.bottom - deep, ..r }, .Left => Rect { right: r.left + deep, ..r }, .Right => Rect { left: r.right - deep, ..r } }
+}
+
+/// Reserves an edge of a screen, so maximized windows stop at the bar. Returns the granted space.
+fn reserve(hwnd: u64, area: Rect, e: Edge, deep: i32) -> Rect needs { Win } {
+    let d = AppBarData { hwnd, edge: match e { .Top => ABE_TOP, .Bottom => ABE_BOTTOM, .Left => ABE_LEFT, .Right => ABE_RIGHT } }
     let _ = Win.app_bar(ABM_NEW, mut d)
-    d.rect = Rect { bottom: area.top + height_px, ..area }
+    d.rect = outer(area, e, deep)
     let _ = Win.app_bar(ABM_QUERYPOS, mut d)
-    d.rect.bottom = d.rect.top + height_px
+    d.rect = outer(d.rect, e, deep)
     let _ = Win.app_bar(ABM_SETPOS, mut d)
-    d.rect.top
+    d.rect
 }
 
 fn text_of(buf: Vec<u8>, n: u64) -> str { std.text.from_utf8_lossy(buf.view_of()[0..n]) }
