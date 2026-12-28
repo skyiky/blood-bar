@@ -6,6 +6,7 @@ fn show(mut s: State, popup: Popup, stays: bool) {
     s.popup = popup
     if !(popup is .None) { s.at = s.over }
     s.popup_stays = stays
+    s.jumps.waits = ""
     s.tray_menu = .None
     s.sliding = false
     s.popup_rev += 1
@@ -44,6 +45,7 @@ fn watch_pointer(mut s: State) needs { Win, Native } {
 
     if s.hover is .Some(i) && !s.hover_done && s.drag is .None && !s.popup_stays {
         s.hover_ticks += 1
+        if s.hover_ticks == JUMP_TICKS { ask_jumps(mut s, i) }
         if s.hover_ticks >= HOVER_TICKS || !(s.popup is .None) { show_app(mut s, i) }
     }
     if !(s.popup is .None) && !s.popup_stays {
@@ -59,6 +61,7 @@ fn open_panel(mut s: State, panel: Panel) needs { Win, Native } {
     let was = if s.at == s.over { s.panel } else { Panel.None }
     if s.panel is .None { s.behind = Win.foreground() }
     hide(mut s)
+    s.jumps.waits = ""
     s.hover_done = true
     if was == panel { go_back(s); return }
     s.at = s.over

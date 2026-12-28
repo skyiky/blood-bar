@@ -15,8 +15,8 @@ const MENU_W: f32 = 264.0
 const TRAY_W: f32 = 320.0
 const TRAY_ICON: f32 = 16.0
 
-/// A menu row.
-struct Item { label: str, msg: Msg, gap: bool = false }
+/// A menu row. `gap` is a line above it, and `head` a title there.
+struct Item { label: str, msg: Msg, gap: bool = false, head: str = "" }
 
 /// `out` means that the app doesn't fit on the bar.
 fn app_menu(a: App, i: u64, out: bool) -> Vec<Item> {
@@ -62,7 +62,7 @@ fn widget_menu(widget: Widget, st: Status) -> Vec<Item> {
 
 fn menu_items(s: State) -> Vec<Item> {
     match s.popup {
-        .Menu(i) => app_menu(s.apps[i], i, i >= shown_on(s, s.screens[s.at]))
+        .Menu(i) => full_menu(s, i)
         .BarMenu(_) => bar_menu()
         .WidgetMenu(widget, _) => widget_menu(widget, s.status)
         _ => []
@@ -71,7 +71,7 @@ fn menu_items(s: State) -> Vec<Item> {
 
 fn menu_height(items: Vec<Item>) -> f32 {
     let h = POPUP_PAD * 2.0
-    for it in items { h += if it.gap { ROW_H + 9.0 } else { ROW_H } }
+    for it in items { h += ROW_H + if it.gap { 9.0 } else { 0.0 } + if it.head.is_empty() { 0.0 } else { HEAD_H } }
     h
 }
 
@@ -532,10 +532,12 @@ fn draw_menu(items: Vec<Item>, mut v: ui.View<Msg>) {
     let row = v.style(ui.Style { hover_bg: .Some(ui.Color.from_rgb(0x1c1c20, 1.0)), corners: .Sharp })
     let label = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0xc8c8cc, 1.0)), hover_color: .Some(white()), inherit_hover: true, font: mono() })
     let rule = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x262626, 1.0)) })
+    let faint = v.style(ui.Style { color: .Some(quiet()), font: mono() })
     for i in 0..items.len() {
         if items[i].gap {
             v.col_at("gap", i, ui.Box { h: .Fixed(9.0), justify: .Center }) { mut v => v.rect("rule", ui.Box { h: .Fixed(1.0), style: rule }) }
         }
+        if !items[i].head.is_empty() { v.row_at("head", i, ui.Box { h: .Fixed(HEAD_H), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v => v.text("title", items[i].head, faint) } }
         v.row_ix(i, ui.Box { h: .Fixed(ROW_H), align: .Center, gap: 8.0, pad: ui.Insets.xy(10.0, 0.0), style: row }) { mut v =>
             v.text("label", items[i].label, label)
         }

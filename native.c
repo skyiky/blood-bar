@@ -68,6 +68,9 @@ static void tell(LONG news) {
     if (g_bars[0]) PostMessageW(g_bars[0], WM_NEWS, 0, 0);
 }
 
+// Something that was looked up is there.
+void tell_lookup(void) { tell(NEWS_LOOKUP); }
+
 uint32_t bar_news(void) { return (uint32_t)InterlockedExchange(&g_news, 0); }
 
 // From the keyboard thread: the Windows key was pressed.

@@ -1,0 +1,141 @@
+/// What an app offers when it's right-clicked: its own shortcuts, and files it has pinned or opened. Windows calls
+/// that its jump list. It's read while the pointer rests on the app, so the menu can open with it.
+namespace bar
+
+/// How long the pointer is on an app before its list is read, in turns.
+const JUMP_TICKS: u64 = 2
+/// How long a menu waits for the list. After that it opens without it, because it shouldn't move once it's open.
+const JUMP_WAIT_NS: u64 = 250000000
+/// How long a list counts as new.
+const JUMP_FRESH_NS: u64 = 3000000000
+const JUMPS_IN_GROUP: u64 = 8
+const JUMP_LETTERS: u64 = 32
+const HEAD_H: f32 = 24.0
+/// The group of an app's own shortcuts, which needs no title.
+const TASKS: str = "Tasks"
+
+struct Jump { key: u64, group: str, name: str }
+
+struct Jumps {
+    /// The app the list belongs to.
+    id: str = ""
+    list: Vec<Jump> = []
+    done: bool = false
+    read_ns: u64 = 0
+    /// The request that's on its way, or 0, and how many there were.
+    ticket: u64 = 0
+    asked: u64 = 0
+    /// The app whose menu waits for its list, and until when.
+    waits: str = ""
+    until_ns: u64 = 0
+}
+
+/// One "key<TAB>group<TAB>name" line each.
+fn parse_jumps(text: str) -> Vec<Jump> {
+    let out: Vec<Jump> = []
+    for line in text.lines() {
+        let part = line.split("\t")
+        if part.len() != 3 || part[2].trim().is_empty() { continue }
+        out.push(Jump { key: (std.num.parse_i64(part[0]) ?? 0).to_u64(), group: part[1].clone(), name: part[2].trim().clone() })
+    }
+    out
+}
+
+/// Reads an app's list, unless that was just done.
+fn ask_jumps(mut s: State, i: u64) needs { Native } {
+    let now = std.perf.now_ns()
+    if s.jumps.id == s.apps[i].id && (s.jumps.ticket != 0 || (s.jumps.done && now.saturating_sub(s.jumps.read_ns) < JUMP_FRESH_NS)) { return }
+    let asked = s.jumps.asked + 1
+    s.jumps = Jumps { id: s.apps[i].id.clone(), asked, ticket: asked }
+    Native.jumps_ask(asked, std.bytes.of_str(s.apps[i].id))
+}
+
+/// Opens an app's menu once its list is there.
+fn open_menu(mut s: State, i: u64) needs { Native } {
+    ask_jumps(mut s, i)
+    if s.jumps.done { show(mut s, .Menu(i), true); s.hover_done = true; return }
+    s.jumps.waits = s.apps[i].id.clone()
+    s.jumps.until_ns = std.perf.now_ns() + JUMP_WAIT_NS
+    s.hover_done = true
+}
+
+/// Takes in a list that was read, and opens the menu that waited for it.
+fn watch_jumps(mut s: State) needs { Native } {
+    if s.jumps.ticket == 0 { return }
+    let now = std.perf.now_ns()
+    let buf = std.Vec.filled<u8>(32768, 0)
+    let n = Native.jumps_take(s.jumps.ticket, mut buf)
+    if n >= 0 { got_jumps(mut s, text_of(buf, n.to_u64()), now) } else if !s.jumps.waits.is_empty() && now >= s.jumps.until_ns { got_jumps(mut s, "", 0) }
+}
+
+fn got_jumps(mut s: State, text: str, now: u64) {
+    s.jumps.list = parse_jumps(text)
+    s.jumps.done = true
+    s.jumps.read_ns = now
+    // If it's late, it's no longer wanted.
+    s.jumps.ticket = 0
+    if s.jumps.waits.is_empty() { return }
+    let at = find_app(s.apps, s.jumps.waits)
+    s.jumps.waits = ""
+    if at is .Some(i) { show(mut s, .Menu(i), true) }
+}
+
+fn open_jump(mut s: State, key: u64) needs { Native } {
+    let at = find_app(s.apps, s.jumps.id)
+    hide(mut s)
+    if at is .Some(i) { Native.jumps_open(std.bytes.of_str(s.apps[i].id), std.bytes.of_str(s.apps[i].exe), key) }
+}
+
+fn is_tasks(j: Jump) -> bool { j.group == TASKS }
+
+/// How high these are in the menu, with a line and a title above each group.
+fn jumps_height(list: Vec<Jump>) -> f32 { menu_height(jump_items(list)) - POPUP_PAD * 2.0 }
+
+/// Those that fit into `room` points. Long groups are cut first, and an app's own shortcuts last. `have` is what the
+/// menu has anyway.
+fn fit_jumps(all: Vec<Jump>, have: Vec<Item>, room: f32) -> Vec<Jump> {
+    let list: Vec<Jump> = []
+    for j in all {
+        let same: u64 = 0
+        for k in list { if k.group == j.group { same += 1 } }
+        let known = false
+        if is_tasks(j) { for it in have { if std.text.ascii_lower_str(it.label) == std.text.ascii_lower_str(j.name) { known = true } } }
+        if !known && (same < JUMPS_IN_GROUP || is_tasks(j)) { list.push(j.clone()) }
+    }
+    while !list.is_empty() && jumps_height(list) > room {
+        // The last one of the longest group.
+        let (cut, most): (u64, u64) = (list.len() - 1, 0)
+        for i in 0..list.len() {
+            let same: u64 = 0
+            for k in list { if k.group == list[i].group { same += 1 } }
+            if !is_tasks(list[i]) && same >= most { cut = i; most = same }
+        }
+        let next: Vec<Jump> = []
+        for i in 0..list.len() { if i != cut { next.push(list[i].clone()) } }
+        list = move next
+    }
+    list
+}
+
+fn jump_items(list: Vec<Jump>) -> Vec<Item> {
+    let out: Vec<Item> = []
+    for i in 0..list.len() {
+        let first = i == 0 || list[i].group != list[i - 1].group
+        out.push(Item { label: clip(list[i].name, JUMP_LETTERS), msg: .Jump(list[i].key), gap: first, head: if first && !is_tasks(list[i]) { clip(list[i].group, JUMP_LETTERS) } else { "" } })
+    }
+    out
+}
+
+/// An app's menu. What the bar can do is always next to the bar, and the app's own list further away.
+fn full_menu(s: State, i: u64) -> Vec<Item> {
+    let c = s.screens[s.at]
+    let own = app_menu(s.apps[i], i, i >= shown_on(s, c))
+    if s.jumps.id != s.apps[i].id || !s.jumps.done { return own }
+    let more = jump_items(fit_jumps(s.jumps.list, own, popup_room(s.prefs, c) - menu_height(own)))
+    if more.is_empty() { return own }
+    let (first, second) = if s.prefs.edge is .Bottom { (more, own) } else { (own, more) }
+    first[0].gap = false
+    second[0].gap = true
+    for it in second { first.push(it.clone()) }
+    first
+}

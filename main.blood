@@ -52,6 +52,8 @@ const KEY_N: u32 = 0x4E
     OpenMenu(u64), OpenBarMenu(i64), OpenWidgetMenu(Widget, i64), OpenTray(i64), Dismiss
     /// The apps that don't fit, and moving one of them to the bar.
     OpenMore, BringOut(u64)
+    /// An entry of an app's own list.
+    Jump(u64)
     /// A click where the bar is empty.
     Splash
     /// Does nothing.
@@ -157,6 +159,7 @@ struct State {
     /// How many icons were looked up.
     tickets: u64 = 0
     popup_hwnd: u64 = 0
+    jumps: Jumps = Jumps {}
 
     panel: Panel = .None
     panel_hwnd: u64 = 0
@@ -197,7 +200,7 @@ fn keeps_pace(mut p: Pace, now: u64) -> bool {
 }
 
 fn busy(s: State) -> bool {
-    !(s.popup is .None) || !(s.panel is .None) || s.hover is .Some(_) || s.volume_ticks > 0 || s.look_ticks > 0 || s.blink_ticks > 0 || s.ask.stage is .Starting | .Working || s.toasts.note.id != 0
+    !(s.popup is .None) || !(s.panel is .None) || s.jumps.ticket != 0 || s.hover is .Some(_) || s.volume_ticks > 0 || s.look_ticks > 0 || s.blink_ticks > 0 || s.ask.stage is .Starting | .Working || s.toasts.note.id != 0
 }
 
 fn step_ms(s: State) -> i64 { if busy(s) { BUSY_MS } else { IDLE_MS } }
@@ -336,7 +339,8 @@ fn update(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Win, Native, s
             scan(mut s)
         }
         .CloseAll(i) => { for t in s.apps[i].tasks { close(t.hwnd) }; hide(mut s) }
-        .OpenMenu(i) => { show(mut s, .Menu(i), true); s.hover_done = true }
+        .OpenMenu(i) => open_menu(mut s, i)
+        .Jump(key) => open_jump(mut s, key)
         .OpenBarMenu(x) => show(mut s, .BarMenu(x), true)
         .OpenWidgetMenu(widget, x) => show(mut s, .WidgetMenu(widget, x), true)
         .OpenPrefs => {
@@ -612,6 +616,7 @@ fn take_icons(mut s: State, mut r: ui.app.Runner<Pane, Msg>) needs { Native, ui.
 /// Takes in what arrived from OpenCode and Windows, and draws what changed because of it.
 fn renew(mut s: State, mut r: ui.app.Runner<Pane, Msg>) needs { Win, Native, std.sys.Fs, std.sys.Env, ui.WindowHost } {
     load_launches(mut s)
+    watch_jumps(mut s)
     let all = follow_ask(mut s)
     if all { redraw(mut s, .Panel, mut r) }
     if meet_need(mut s.prompt, s.ask) { redraw(mut s, .Panel, mut r) }

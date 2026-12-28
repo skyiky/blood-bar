@@ -40,8 +40,7 @@ fn behind_on(s: State, c: Screen) -> Behind {
 
 /// The columns and rows of the list for this many apps. It gets another column when the screen is too low.
 fn more_grid(p: Prefs, c: Screen, count: u64) -> (u64, u64) {
-    let high = c.height - 8.0 - POPUP_PAD * 2.0 - if upright(p.edge) { 0.0 } else { whole_h(p, c) }
-    let most = std.f32.max(1.0, std.f32.floor(high / ROW_H)).to_u64()
+    let most = std.f32.max(1.0, std.f32.floor((popup_room(p, c) - POPUP_PAD * 2.0) / ROW_H)).to_u64()
     let cols = (count + most - 1) / most
     (std.num.max(1, cols), if cols <= 1 { count } else { most })
 }

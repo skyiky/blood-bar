@@ -1904,3 +1904,72 @@ test "the same apps can fit on one screen and not on another" {
     open_more(mut s)
     assert s.popup is .More && s.at == 0
 }
+
+const EXPLORER_JUMPS: str = "11\tPinned\tDownloads\n12\tPinned\tsource\n21\tRecent\ta\n22\tRecent\tb\n23\tRecent\tc\n24\tRecent\td\n25\tRecent\te\n26\tRecent\tf\n27\tRecent\tg\n28\tRecent\th\n29\tRecent\ti\n30\tRecent\tj\n31\tTasks\tNew Window\n32\tTasks\tNew private window\n"
+
+fn labels_of(items: Vec<Item>) -> str {
+    let out = ""
+    for it in items { if it.gap { out.push("|") }; if !it.head.is_empty() { out.push("[${it.head}]") }; out.push("${it.label},") }
+    out
+}
+
+test "an app's own list is read, and lines that aren't one are left out" {
+    let list = parse_jumps("5\tRecent\tnotes.txt\r\nbroken\n6\tTasks\t \n9223372036854775807\tTasks\tNew message\n")
+    assert list.len() == 2 && list[0].key == 5 && list[0].name == "notes.txt" && list[1].key == 9223372036854775807 && is_tasks(list[1])
+    assert parse_jumps("").is_empty()
+}
+
+test "what the bar can do is next to the bar, and the app's own list further away" {
+    for e in all_edges() {
+        let s = many_apps(3, 1920.0, 1200.0, e)
+        s.jumps = Jumps { id: "app1", done: true, list: parse_jumps("1\tPinned\tPlan\n2\tTasks\tNew message\n") }
+        let own = labels_of(app_menu(s.apps[1], 1, false))
+        assert labels_of(full_menu(s, 1)) == if e is .Bottom { "[Pinned]Plan,|New message,|$own" } else { "$own|[Pinned]Plan,|New message," }
+        // The list only belongs to that app.
+        assert labels_of(full_menu(s, 0)) == labels_of(app_menu(s.apps[0], 0, false))
+        s.jumps.done = false
+        assert labels_of(full_menu(s, 1)) == own
+    }
+}
+
+test "a menu always fits on the screen, and the app's own shortcuts are the last to go" {
+    for e in all_edges() {
+        for high in [320.0f32, 500.0f32, 720.0f32, 1440.0f32] {
+            let s = many_apps(3, 1280.0, high, e)
+            s.apps[1].tasks = [Task { hwnd: 1, title: "" }]
+            s.jumps = Jumps { id: "app1", done: true, list: parse_jumps(EXPLORER_JUMPS) }
+            show(mut s, .Menu(1), true)
+            let at = spot(popup_frame(s))
+            assert within(at, Spot { x: 0.0, y: 0.0, w: 1280.0, h: high }) && !overlap(at, bar_spot(s.prefs, s.screens[0]))
+            let text = labels_of(full_menu(s, 1))
+            assert text.contains("New private window,")
+            // The bar has that one already.
+            assert !text.contains("New Window,")
+            assert high < 1000.0 || (text.contains("Downloads,source,") && text.contains("[Recent]a,b,c,d,e,f,g,h,|") && !text.contains(",i,"))
+        }
+    }
+}
+
+test "a menu waits for the list, and one that comes later doesn't change it" {
+    let s = many_apps(3, 1920.0, 1200.0, .Top)
+    s.jumps = Jumps { id: "app1", ticket: 4, asked: 4, waits: "app1" }
+    // Apps can change places in the meantime.
+    s.apps.swap(1, 2)
+    got_jumps(mut s, "7\tTasks\tNew message\n", 100)
+    assert s.popup is .Menu(2) && s.popup_stays && s.jumps.ticket == 0 && s.jumps.waits.is_empty()
+    assert labels_of(full_menu(s, 2)).contains("New message,")
+    // Too late: it opens without, and nothing is taken in anymore.
+    hide(mut s)
+    s.jumps = Jumps { id: "app1", ticket: 5, asked: 5, waits: "app1" }
+    got_jumps(mut s, "", 0)
+    assert s.popup is .Menu(2) && s.jumps.ticket == 0 && labels_of(full_menu(s, 2)) == labels_of(app_menu(s.apps[2], 2, false))
+    // The app is gone, or something else was opened first.
+    hide(mut s)
+    s.jumps = Jumps { id: "gone", ticket: 6, asked: 6, waits: "gone" }
+    got_jumps(mut s, "", 0)
+    assert s.popup is .None
+    s.jumps = Jumps { id: "app1", ticket: 7, asked: 7, waits: "app1" }
+    show(mut s, .BarMenu(5), true)
+    got_jumps(mut s, "", 0)
+    assert s.popup is .BarMenu(_)
+}

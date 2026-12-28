@@ -63,6 +63,12 @@ fn play_step(mut s: State, mut r: ui.app.Runner<Pane, Msg>, line: str) -> bool n
         "traylist" => show(mut s, .TrayList(whole(rest)), true)
         // The apps that don't fit.
         "more" => open_more(mut s)
+        // What an app offers in its menu, as in `jumps 1 Pinned/Notes ;; Tasks/New message`.
+        "jumps" => {
+            s.jumps = Jumps { id: s.apps[whole(part[1]).to_u64()].id.clone(), done: true }
+            let entries = rest[part[1].len()..rest.len()].clone()
+            for one in entries.split(" ;; ") { let half = one.trim().split("/"); if half.len() > 1 { s.jumps.list.push(Jump { key: 1, group: half[0].clone(), name: half[1].clone() }) } }
+        }
         // The menu of the app with this number.
         "appmenu" => show(mut s, .Menu(whole(rest).to_u64()), true)
         // As if the pointer rested on the notification.

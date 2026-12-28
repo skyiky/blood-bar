@@ -7,7 +7,7 @@ A flat taskbar for any edge of the screen, written in Blood, where each app is a
 | Click an app | Open it, switch to it, or minimize it. With several windows, it shows them all. |
 | Hover | See live previews. Click one to switch, or its x to close it. |
 | Middle-click or Shift+click | Open a new window. Middle-click a preview to close that window. |
-| Right-click an app | Pin, unpin, close, run as administrator |
+| Right-click an app | Pin, unpin, close, run as administrator, and what the app itself offers |
 | Drag an app | Reorder it. The others make room, and the order changes when you let go |
 | Click the three dots after the apps | List the apps that don't fit. They take the same clicks as on the bar. |
 | Click the lamp or press the Windows key | Open an app, or ask OpenCode something |
@@ -26,6 +26,12 @@ A crimson mark is the active app. A dark red button wants attention. A button th
 The window title is off at first. Turned on in the preferences, it's next to the apps: what the window in use shows, such as a page or a file, and then where it belongs. The app's name is left out, as its creature already tells. A crimson dot means unsaved changes.
 
 The bar is one piece of dark glass that gets lighter towards the windows and ends in a lit rim. A small gap with a soft shadow separates it from them. Its ends lean in from the corners of the screen to the rounded corners of the rim. While a window is maximized they close: they straighten until the bar fills the corners, and the gap turns into a thin black line, so the desktop doesn't show through. Afterwards both go back. Blood that lands there shines through in red until it dries.
+
+## An app's menu
+
+Below what the bar can do, an app's menu has its jump list: shortcuts such as **New Message** in Outlook, and the files and folders you pinned or opened last. Over a bar at the bottom it's above. Long lists are cut to eight entries for each group, or fewer on a low screen. The bar only shows them. Pinning a file or removing one still needs the Windows taskbar.
+
+The list is read while you point at an app. If Windows takes longer than a quarter of a second after the click, the menu opens without it, so nothing moves under the pointer. Windows has no documented way to read another app's list, so an update could make these entries disappear. The rest of the menu would still work.
 
 ## More apps than fit
 
@@ -155,6 +161,7 @@ shot request
 | `pictures.blood` | Icons, creatures, badges and live previews |
 | `store.blood` | Loading and saving pins, preferences and the open question |
 | `apps.blood` | Grouping, ordering and pins |
+| `jumps.blood`, `jumps.c` | The shortcuts and recent files in an app's menu |
 | `more.blood` | The apps that don't fit, their button and their list |
 | `drag.blood` | Dragging an app to another place |
 | `creatures.blood` | The creatures, which app gets which, and their faces |

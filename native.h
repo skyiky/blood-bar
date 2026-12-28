@@ -22,6 +22,7 @@ void wide(const uint8_t *s, size_t n, wchar_t out[TEXT_CAP]);
 uint64_t narrow(const wchar_t *w, uint8_t *out, size_t cap);
 bool exe_of(HWND h, wchar_t out[TEXT_CAP]);
 void ask_for_prompt(void);
+void tell_lookup(void);
 void show_taskbar(void);
 void put_quiet_back(void);
 void bar_notes_stop(void);

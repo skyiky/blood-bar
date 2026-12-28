@@ -154,6 +154,7 @@ fn close(hwnd: u64) needs { Win } { let _ = Win.post(hwnd, WM_SYSCOMMAND, SC_CLO
 fn click(mut s: State, i: u64) needs { Win, Native } {
     let open = s.popup is .Preview(k) && k == i && s.popup_stays
     hide(mut s)
+    s.jumps.waits = ""
     s.hover_done = true
     let n = s.apps[i].tasks.len()
     if n == 0 || Win.key_state(VK_SHIFT) < 0 { start(s.apps[i], 0) }
