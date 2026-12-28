@@ -36,7 +36,7 @@ const KEY_N: u32 = 0x4E
 
 /// What the popup shows. `u64` is a position in `State.apps`, and `i64` is where along the bar the popup points.
 /// Preferences have their upper left corner instead, because they stay there when the bar goes to another edge.
-@derive(Copy, Eq) enum Popup { None, Tip(u64), Preview(u64), Menu(u64), BarMenu(i64), WidgetMenu(Widget, i64), Prefs(i64, i64), TrayList(i64), Note }
+@derive(Copy, Eq) enum Popup { None, Tip(u64), Preview(u64), Menu(u64), BarMenu(i64), WidgetMenu(Widget, i64), Prefs(i64, i64), TrayList(i64), More, Note }
 
 /// `Asked` until the app's menu is seen.
 @derive(Copy, Eq) enum TrayMenu { None, Asked, Open }
@@ -50,6 +50,8 @@ const KEY_N: u32 = 0x4E
     Tick
     Hover(u64), Unhover(u64), Click(u64), New(u64), Admin(u64), Pin(u64), CloseAll(u64)
     OpenMenu(u64), OpenBarMenu(i64), OpenWidgetMenu(Widget, i64), OpenTray(i64), Dismiss
+    /// The apps that don't fit, and moving one of them to the bar.
+    OpenMore, BringOut(u64)
     /// A click where the bar is empty.
     Splash
     /// Does nothing.
@@ -361,6 +363,8 @@ fn update(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Win, Native, s
         .Dock(edge) => set_prefs(mut s, Prefs { edge, ..s.prefs })
         .ResetPrefs => set_prefs(mut s, Prefs { quiet: s.prefs.quiet })
         .OpenTray(x) => open_tray(mut s, x)
+        .OpenMore => open_more(mut s)
+        .BringOut(i) => { bring_out(mut s, i); save_pins(s) }
         .Dismiss => { go_back(s); hide(mut s) }
         .Splash => {
             go_back(s)
@@ -587,7 +591,15 @@ fn take_icons(mut s: State, mut r: ui.app.Runner<Pane, Msg>) needs { Native, ui.
         if size == 0 { return }
         let px = std.Vec.filled<u8>(size * size * 4, 0)
         let got = Native.icon_take(mut px)
-        let .Some((i, n)) = asked_for(s, (if got < 0 { 0 - got } else { got }).to_u64()) else { continue }
+        let ticket = (if got < 0 { 0 - got } else { got }).to_u64()
+        if listed_for(s, ticket) is .Some(i) {
+            if got <= 0 { continue }
+            grey(mut px)
+            let _ = r.with_window(.Popup) { mut w => s.apps[i].listed.icon = w.replace_image(s.apps[i].listed.icon, px, size, size) }
+            redraw(mut s, .Popup, mut r)
+            continue
+        }
+        let .Some((i, n)) = asked_for(s, ticket) else { continue }
         grey(mut px)
         let old = if is_drawn(s.screens[n].drawn, s.apps[i].looks[n].icon) { ui.ImageId.none() } else { s.apps[i].looks[n].icon }
         let id = ui.ImageId.none()
@@ -617,13 +629,18 @@ fn renew(mut s: State, mut r: ui.app.Runner<Pane, Msg>) needs { Win, Native, std
     // With a pause before the next frame, half of them would be missed.
     if (s.gliding || flows(s)) && keeps_pace(mut s.pace, r.now_ns()) { r.wake_now() }
     if s.popup is .None {
-        // The tray list's pictures closed with it.
-        if s.popup_hwnd != 0 { for i in 0..s.tray.len() { s.tray[i].icon = ui.ImageId.none(); s.tray[i].drawn = 0 } }
+        // The lists' pictures closed with it.
+        if s.popup_hwnd != 0 { drop_listed(mut s); for i in 0..s.tray.len() { s.tray[i].icon = ui.ImageId.none(); s.tray[i].drawn = 0 } }
         s.popup_hwnd = 0
     } else if s.popup is .TrayList(_) && s.popup_hwnd != 0 {
         let drawn = false
         let _ = r.with_window(.Popup) { mut w => drawn = refresh_tray(mut s, mut w) }
         if drawn { redraw(mut s, .Popup, mut r) }
+    } else if s.popup is .More && s.popup_hwnd != 0 {
+        let drawn = false
+        let _ = r.with_window(.Popup) { mut w => drawn = refresh_more(mut s, mut w) }
+        // There may be more to upload.
+        if drawn { redraw(mut s, .Popup, mut r); r.wake_now() }
     }
     if s.panel is .None {
         // Its pictures closed with it.

@@ -1,0 +1,203 @@
+/// Apps that don't fit on a bar. They're behind a button at the end of the row, which stands in for them, and a
+/// list opens from it. Each screen has its own, because the same apps can fit on another one.
+namespace bar
+
+/// How wide a column of the list is.
+const MORE_W: f32 = 240.0
+
+/// How many buttons there's space for before the lamp, once that's as small as a button.
+fn places_on(p: Prefs, c: Screen) -> u64 {
+    let room = long_of(p, c) - tail_w(p) - cell_w(p) - apps_x(p) - scaled(p, 16)
+    std.f32.max(1.0, std.f32.floor(room / cell_w(p) + 0.01)).to_u64()
+}
+
+/// How many apps are on a screen's bar. If that isn't all of them, the last place is for the button.
+fn shown_on(s: State, c: Screen) -> u64 {
+    let (count, places) = (s.apps.len(), places_on(s.prefs, c))
+    if count <= places { count } else { places - 1 }
+}
+
+/// How many buttons that makes, with the one for the others.
+fn slots_on(s: State, c: Screen) -> u64 { std.num.min(s.apps.len(), places_on(s.prefs, c)) }
+
+/// The middle of an app's button along the bar, in points of the screen. For an app in the list, that's the button
+/// it opens from.
+fn app_center(s: State, c: Screen, i: u64) -> f32 { cell_center(s.prefs, c, std.num.min(i, shown_on(s, c))) }
+
+/// What the button shows for the apps behind it.
+@derive(Copy, Eq) struct Behind { active: bool = false, flash: bool = false, running: bool = false, badge: bool = false }
+
+fn behind_on(s: State, c: Screen) -> Behind {
+    let b = Behind {}
+    for i in shown_on(s, c)..s.apps.len() {
+        if s.active_app is .Some(k) && k == i { b.active = true }
+        if s.apps[i].flash { b.flash = true }
+        if !s.apps[i].tasks.is_empty() { b.running = true }
+        if s.apps[i].badge_rev != 0 { b.badge = true }
+    }
+    b
+}
+
+/// The columns and rows of the list for this many apps. It gets another column when the screen is too low.
+fn more_grid(p: Prefs, c: Screen, count: u64) -> (u64, u64) {
+    let high = c.height - 8.0 - POPUP_PAD * 2.0 - if upright(p.edge) { 0.0 } else { whole_h(p, c) }
+    let most = std.f32.max(1.0, std.f32.floor(high / ROW_H)).to_u64()
+    let cols = (count + most - 1) / most
+    (std.num.max(1, cols), if cols <= 1 { count } else { most })
+}
+
+/// The width and height of the list.
+fn more_size(s: State, c: Screen) -> (f32, f32) {
+    let (cols, rows) = more_grid(s.prefs, c, s.apps.len() - shown_on(s, c))
+    (MORE_W * cols.to_f32() + POPUP_PAD * 2.0, ROW_H * rows.to_f32() + POPUP_PAD * 2.0)
+}
+
+/// Opens the list on the screen with the pointer, or closes it if it's open there.
+fn open_more(mut s: State) {
+    let open = s.popup is .More && s.at == s.over
+    hide(mut s)
+    s.hover_done = true
+    if !open && shown_on(s, s.screens[s.over]) < s.apps.len() { show(mut s, .More, true) }
+}
+
+/// Puts an app from the list on the bar, in the last place there. The one from that place goes to the list.
+fn bring_out(mut s: State, i: u64) {
+    let shown = shown_on(s, s.screens[s.at])
+    hide(mut s)
+    if shown == 0 || i < shown || i >= s.apps.len() { return }
+    let used = if s.active_app is .Some(k) { s.apps[k].id.clone() } else { "" }
+    move_app(mut s.apps, i, shown - 1)
+    s.active_app = find_app(s.apps, used)
+    s.hover = .None
+}
+
+// ---------------------------------------------------------------- pictures
+
+/// Forgets the list's pictures, which closed with its window.
+fn drop_listed(mut s: State) { for i in 0..s.apps.len() { s.apps[i].listed = Look {} } }
+
+fn listed_face(s: State, i: u64) -> Face {
+    let on = s.active_app is .Some(k) && k == i
+    Face { mood: if on || s.apps[i].flash { .Awake } else { .Asleep }, active: on, grey: !s.prefs.color }
+}
+
+/// Draws and looks up the pictures of the list, a few at a time. Returns whether any changed.
+fn refresh_more(mut s: State, mut w: ui.Window) -> bool needs { Native, std.sys.Fs, ui.WindowHost } {
+    let size = launch_px(s)
+    let changed = false
+    let fresh: u64 = 0
+    for i in shown_on(s, s.screens[s.at])..s.apps.len() {
+        if s.apps[i].listed.badge_drawn != s.apps[i].badge_rev {
+            s.apps[i].listed.badge_drawn = s.apps[i].badge_rev
+            changed = true
+            let px = std.Vec.filled<u8>(size * size * 4, 0)
+            if s.apps[i].badge_rev == 0 || Native.badge(s.apps[i].badge_from, size.to_u32(), mut px) == 0 {
+                w.release_image(s.apps[i].listed.badge)
+                s.apps[i].listed.badge = ui.ImageId.none()
+            } else {
+                grey(mut px)
+                s.apps[i].listed.badge = w.replace_image(s.apps[i].listed.badge, px, size, size)
+            }
+        }
+        if s.apps[i].creature is .Some(c) {
+            let want = listed_face(s, i)
+            if fresh == LAUNCH_ICONS_AT_ONCE || (s.apps[i].listed.face is .Some(f) && f == want) { continue }
+            s.apps[i].listed.face = .Some(want)
+            s.apps[i].listed.icon = w.replace_image(s.apps[i].listed.icon, draw_creature(c, want, size), size, size)
+            changed = true
+            fresh += 1
+        } else if !s.apps[i].listed.icon_tried && !s.apps[i].name.is_empty() {
+            s.apps[i].listed.icon_tried = true
+            s.apps[i].listed.ticket = ask_icon(mut s, i, size)
+        }
+    }
+    changed
+}
+
+/// The app in the list a lookup was for, unless it's outdated.
+fn listed_for(s: State, ticket: u64) -> Option<u64> {
+    for i in 0..s.apps.len() { if s.apps[i].listed.ticket == ticket { return .Some(i) } }
+    .None
+}
+
+// ---------------------------------------------------------------- drawing
+
+/// The button for the apps that don't fit. It has their marks, so nothing that needs attention is out of sight.
+fn draw_more(s: State, n: u64, mut v: ui.View<Msg>) {
+    let c = s.screens[n]
+    let (e, size) = (s.prefs.edge, icon_w(s.prefs))
+    let b = behind_on(s, c)
+    let open = s.popup is .More && s.at == n
+    // An app is being dragged onto it.
+    let under = held_app(s) is .Some(h) && h.to_f32() + s.apps[h].shift > shown_on(s, c).to_f32() - 0.6
+    let cell = v.style(ui.Style { bg: if b.flash { .Some(ui.Color.from_rgb(0x4a0f1a, 1.0)) } else { .None }, hover_bg: .Some(if b.flash { ui.Color.from_rgb(0x4a0f1a, 1.0) } else { touched() }), corners: .Sharp })
+    let mark = v.style(ui.Style { color: .Some(if open { white() } else { quiet() }), hover_color: .Some(white()), inherit_hover: true, font: ui.Font.sized(mark_w(s.prefs), GLYPHS) })
+    let dot = v.style(ui.Style { bg: .Some(if b.active || b.flash { ink() } else { quiet() }), corners: .Sharp })
+    let round = v.style(ui.Style { bg: .Some(paper()), corners: .Circle })
+    let side = std.f32.max(4.0, scaled(s.prefs, 5))
+    let (top, between, below) = app_gaps(s.prefs, c)
+    let count: u64 = if b.running { 1 } else { 0 }
+    let long = ui.Sizing.Fixed { pt: cell_w(s.prefs) }
+    v.stack("more", ui.Box { w: if upright(e) { .Fill } else { long }, h: if upright(e) { long } else { .Fill }, style: cell }) { mut v =>
+        let g = if upright(e) { v.open_row("app", ui.Box { h: .Fill, align: .Center }) } else { v.open_col("app", ui.Box { h: .Fill, align: .Center }) }
+        let far = e is .Right
+        if far { v.spacer("below", .Fixed(below), .Fixed(1.0)); draw_marks(s.prefs, b.active, count, dot, mut v); v.spacer("gap", .Fixed(between), .Fixed(1.0)) }
+        else if upright(e) { v.spacer("top", .Fixed(top), .Fixed(1.0)) } else { v.spacer("top", .Fixed(1.0), .Fixed(top)) }
+        v.stack("icon", ui.Box { w: .Fixed(size), h: .Fixed(size) }) { mut v =>
+            v.row("dots", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => if !under { v.text("g", "\u{E712}", mark) } }
+            if b.badge { v.row("news", ui.Box { h: .Fill, justify: .End }) { mut v => v.rect("dot", ui.Box { w: .Fixed(side), h: .Fixed(side), style: round }) } }
+        }
+        if !far {
+            if upright(e) { v.spacer("gap", .Fixed(between), .Fixed(1.0)) } else { v.spacer("gap", .Fixed(1.0), .Fixed(between)) }
+            draw_marks(s.prefs, b.active, count, dot, mut v)
+        }
+        v.end(move g)
+    }
+    v.on_click(.Still)
+    v.on_input { move e => if e.kind is .Down { .. } { .Send(.OpenMore) } else { .Pass } }
+}
+
+/// The apps that don't fit, with the clicks they'd get on the bar.
+fn draw_more_list(s: State, w: f32, mut v: ui.View<Msg>) {
+    let first = shown_on(s, s.screens[s.at])
+    let (cols, rows) = more_grid(s.prefs, s.screens[s.at], s.apps.len() - first)
+    let col_w = (w - POPUP_PAD * 2.0) / cols.to_f32()
+    v.row("columns", ui.Box { h: .Fill }) { mut v =>
+        for k in 0..cols {
+            v.col_ix(k, ui.Box { w: .Fixed(col_w), h: .Fill }) { mut v =>
+                for i in (first + k * rows)..std.num.min(s.apps.len(), first + (k + 1) * rows) { draw_listed(s, i, col_w, mut v) }
+            }
+        }
+    }
+}
+
+fn draw_listed(s: State, i: u64, w: f32, mut v: ui.View<Msg>) {
+    let a = s.apps[i]
+    let on = s.active_app is .Some(k) && k == i
+    let running = !a.tasks.is_empty()
+    let rest: Option<ui.Color> = if a.flash { .Some(ui.Color.from_rgb(0x4a0f1a, 1.0)) } else { .None }
+    let row = v.style(ui.Style { bg: rest, hover_bg: .Some(ui.Color.from_rgb(if a.flash { 0x5c1522 } else { 0x1c1c20 }, 1.0)), corners: .Sharp })
+    let label = v.style(ui.Style { color: .Some(if on { white() } else if running { ui.Color.from_rgb(0xc8c8cc, 1.0) } else { quiet() }), hover_color: .Some(white()), inherit_hover: true, font: mono() })
+    let icon = v.style(ui.Style { opacity: if running { 1.0 } else { 0.5 }, hover_opacity: .Some(1.0), inherit_hover: true })
+    let count = if a.tasks.len() > 1 { "${a.tasks.len()}" } else { "" }
+    let taken = 56.0 + if a.listed.badge.is_none() { 0.0 } else { LAUNCH_ICON + 8.0 } + count.len().to_f32() * 8.0
+    v.row_ix(i, ui.Box { h: .Fixed(ROW_H), align: .Center, gap: 8.0, pad: ui.Insets { left: 0.0, top: 0.0, right: 10.0, bottom: 0.0 }, style: row }) { mut v =>
+        // The mark is at the side the row starts.
+        if running { v.rect("mark", ui.Box { w: .Fixed(MARK_H), h: .Fixed(if on { 12.0 } else { 4.0 }), style: v.style(ui.Style { bg: .Some(if on || a.flash { ink() } else { quiet() }), corners: .Sharp }) }) }
+        else { v.spacer("mark", .Fixed(MARK_H), .Fixed(1.0)) }
+        draw_icon(a.listed, a.name, LAUNCH_ICON, icon, mut v)
+        v.text("name", clip(a.name, (std.f32.max(0.0, w - taken) / (12.0 * LETTER)).to_u64()), label)
+        v.space()
+        if !a.listed.badge.is_none() { v.image("badge", ui.Size { w: LAUNCH_ICON, h: LAUNCH_ICON }, a.listed.badge) }
+        if !count.is_empty() { v.text("count", count, v.style(ui.Style { color: .Some(quiet()), font: mono() })) }
+    }
+    v.on_click(.Click(i))
+    // The menu takes the list's place, so it opens on release, or that would pick its first item.
+    v.on_input { move e =>
+        match e.kind {
+            .Down { button, .. } => if button is .Left { .Pass } else { .Take }
+            .Up { button } => match button { .Right => .Send(.OpenMenu(i)), .Middle => .Send(.New(i)), .Left => .Pass }
+            _ => .Pass
+        }
+    }
+}

@@ -65,6 +65,7 @@ fn scan(mut s: State) needs { Win, Native } {
         }
     }
     follow(mut s)
+    if s.popup is .More && shown_on(s, s.screens[s.at]) == s.apps.len() { hide(mut s) }
     if s.popup is .Preview(i) && s.apps[i].tasks.len() != before { s.popup_rev += 1 }
 
     s.active = Win.foreground()

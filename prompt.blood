@@ -334,13 +334,13 @@ fn hit_note(p: Prompt, a: Ask, h: Hit) -> str {
 fn grows_up(e: Edge) -> bool { e is .Bottom }
 
 /// Where the apps end, in points from the start of the bar.
-fn apps_end(s: State) -> f32 { apps_x(s.prefs) + cell_w(s.prefs) * s.apps.len().to_f32() + scaled(s.prefs, 16) }
+fn apps_end(s: State, c: Screen) -> f32 { apps_x(s.prefs) + cell_w(s.prefs) * slots_on(s, c).to_f32() + scaled(s.prefs, 16) }
 
 /// The start and length of the space for the lamp, along the bar: evenly around the middle, unless the apps leave
 /// less than `SPOT_MIN` there. If there's too little anywhere, it's as long as a button.
 fn prompt_spot(s: State, c: Screen) -> (f32, f32) {
     let long = long_of(s.prefs, c)
-    let left = apps_end(s)
+    let left = apps_end(s, c)
     let right = long - tail_w(s.prefs)
     let half = std.f32.min(long / 2.0 - left, right - long / 2.0)
     if half * 2.0 >= scaled(s.prefs, SPOT_MIN) { let w = std.f32.min(scaled(s.prefs, PROMPT_W), std.f32.floor(half) * 2.0); return ((long - w) / 2.0, w) }

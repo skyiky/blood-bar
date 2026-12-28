@@ -9,6 +9,7 @@ A flat taskbar for any edge of the screen, written in Blood, where each app is a
 | Middle-click or Shift+click | Open a new window. Middle-click a preview to close that window. |
 | Right-click an app | Pin, unpin, close, run as administrator |
 | Drag an app | Reorder it. The others make room, and the order changes when you let go |
+| Click the three dots after the apps | List the apps that don't fit. They take the same clicks as on the bar. |
 | Click the lamp or press the Windows key | Open an app, or ask OpenCode something |
 | Click Wi-Fi, volume or battery | Open quick settings |
 | Click the clock | Open the calendar and your notifications |
@@ -25,6 +26,10 @@ A crimson mark is the active app. A dark red button wants attention. A button th
 The window title is off at first. Turned on in the preferences, it's next to the apps: what the window in use shows, such as a page or a file, and then where it belongs. The app's name is left out, as its creature already tells. A crimson dot means unsaved changes.
 
 The bar is one piece of dark glass that gets lighter towards the windows and ends in a lit rim. A small gap with a soft shadow separates it from them. Its ends lean in from the corners of the screen to the rounded corners of the rim. While a window is maximized they close: they straighten until the bar fills the corners, and the gap turns into a thin black line, so the desktop doesn't show through. Afterwards both go back. Blood that lands there shines through in red until it dries.
+
+## More apps than fit
+
+When the apps need more space, the lamp first shrinks to a button. After that, the last apps move behind three dots at the end of the row. The dots have the marks of the apps behind them: crimson for the one in use, dark red when one wants attention, and a light dot when one has a badge. Apps never change places by themselves, so each stays where you put it. To bring one out, right-click it in the list and choose **Move to the bar**, which swaps the last app on the bar for it. To put one away, drag it onto the dots. Every screen works this out for itself.
 
 ## The edge of the screen
 
@@ -150,6 +155,7 @@ shot request
 | `pictures.blood` | Icons, creatures, badges and live previews |
 | `store.blood` | Loading and saving pins, preferences and the open question |
 | `apps.blood` | Grouping, ordering and pins |
+| `more.blood` | The apps that don't fit, their button and their list |
 | `drag.blood` | Dragging an app to another place |
 | `creatures.blood` | The creatures, which app gets which, and their faces |
 | `paint.blood` | Turns SVG paths into pictures |

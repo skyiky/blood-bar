@@ -18,10 +18,12 @@ const TRAY_ICON: f32 = 16.0
 /// A menu row.
 struct Item { label: str, msg: Msg, gap: bool = false }
 
-fn app_menu(a: App, i: u64) -> Vec<Item> {
+/// `out` means that the app doesn't fit on the bar.
+fn app_menu(a: App, i: u64, out: bool) -> Vec<Item> {
     let items: Vec<Item> = [Item { label: if a.tasks.is_empty() { "Open" } else { "New window" }, msg: .New(i) }]
     if can_elevate(a) { items.push(Item { label: "Run as administrator", msg: .Admin(i) }) }
     items.push(Item { label: if a.pinned { "Unpin" } else { "Pin" }, msg: .Pin(i), gap: true })
+    if out { items.push(Item { label: "Move to the bar", msg: .BringOut(i) }) }
     let n = a.tasks.len()
     if n > 0 { items.push(Item { label: if n == 1 { "Close window" } else { "Close $n windows" }, msg: .CloseAll(i), gap: true }) }
     items
@@ -60,7 +62,7 @@ fn widget_menu(widget: Widget, st: Status) -> Vec<Item> {
 
 fn menu_items(s: State) -> Vec<Item> {
     match s.popup {
-        .Menu(i) => app_menu(s.apps[i], i)
+        .Menu(i) => app_menu(s.apps[i], i, i >= shown_on(s, s.screens[s.at]))
         .BarMenu(_) => bar_menu()
         .WidgetMenu(widget, _) => widget_menu(widget, s.status)
         _ => []
@@ -79,15 +81,16 @@ fn popup_frame(s: State) -> (f32, f32, f32, f32) {
     let start = start_of(s.prefs, c)
     let (center, w, h): (f32, f32, f32) = match s.popup {
         .None => (0.0, 10.0, 10.0)
-        .Tip(i) => (cell_center(s.prefs, c, i), s.apps[i].name.len().to_f32() * 7.0 + 28.0, 30.0)
+        .Tip(i) => (app_center(s, c, i), s.apps[i].name.len().to_f32() * 7.0 + 28.0, 30.0)
         .Preview(i) => {
             let n = s.apps[i].tasks.len().to_f32()
-            (cell_center(s.prefs, c, i), n * (CARD_W + POPUP_PAD) + POPUP_PAD, CARD_H + POPUP_PAD * 2.0)
+            (app_center(s, c, i), n * (CARD_W + POPUP_PAD) + POPUP_PAD, CARD_H + POPUP_PAD * 2.0)
         }
-        .Menu(i) => (cell_center(s.prefs, c, i), MENU_W, menu_height(menu_items(s)))
+        .Menu(i) => (app_center(s, c, i), MENU_W, menu_height(menu_items(s)))
         .BarMenu(x) | .WidgetMenu(_, x) => (start + x.to_f32(), MENU_W, menu_height(menu_items(s)))
         .Prefs(x, y) => return (x.to_f32(), y.to_f32(), PREFS_W, prefs_height())
         .TrayList(x) => (start + x.to_f32(), TRAY_W, POPUP_PAD * 2.0 + ROW_H * s.tray.len().to_f32())
+        .More => { let (w, h) = more_size(s, c); (app_center(s, c, s.apps.len()), w, h) }
         .Note => { let (x, w) = prompt_spot(s, c); (start + x + w / 2.0, PROMPT_W.to_f32(), card_height(s.toasts.note)) }
     }
     let max_w = std.num.min(w, room_beside(s.prefs, c))
@@ -308,6 +311,8 @@ fn draw_unsettled(s: State, n: u64, mut v: ui.View<Msg>) {
                 for i in 0..s.apps.len() {
                     let held = held_app(s) is .Some(h) && h == i
                     if held != front { continue }
+                    // Past the end of the row it's with the apps that don't fit. The one being dragged can go on top of their button.
+                    if i.to_f32() + s.apps[i].shift > shown_on(s, c).to_f32() - if held { 0.0 } else { 0.5 } { continue }
                     let x = apps_x(s.prefs) + width * (i.to_f32() + s.apps[i].shift)
                     lane(e, "$i", .Fill, ui.Box {}, mut v) { mut v =>
                         skip(e, "to", std.f32.round(x * c.scale) / c.scale, mut v)
@@ -465,10 +470,10 @@ fn draw_strip(s: State, n: u64, mut v: ui.View<Msg>) {
     let c = s.screens[n]
     let e = s.prefs.edge
     let marks = ui.Font.sized(mark_w(s.prefs), GLYPHS)
-    let count = s.apps.len()
+    let count = shown_on(s, c)
     let gap = scaled(s.prefs, 16)
     let (box_x, box_w) = prompt_spot(s, c)
-    let room = box_x - apps_end(s) - gap
+    let room = box_x - apps_end(s, c) - gap
     let moving = unsettled(s)
     draw_glass(s.prefs, c, mut v)
     draw_lamp(s, c, mut v)
@@ -481,9 +486,10 @@ fn draw_strip(s: State, n: u64, mut v: ui.View<Msg>) {
             v.on_click(.Key(VK_TAB))
             skip(e, "lead", scaled(s.prefs, 10), mut v)
             for i in 0..count { draw_app(s, n, i, moving, mut v) }
+            if count < s.apps.len() { draw_more(s, n, mut v) }
             skip(e, "mid", gap, mut v)
             // As long as the space before the lamp's, which stays put when the title changes.
-            lane(e, "window", .Fixed(std.num.max(0.0, box_x - apps_end(s))), ui.Box { align: .Center }, mut v) { mut v =>
+            lane(e, "window", .Fixed(std.num.max(0.0, box_x - apps_end(s, c))), ui.Box { align: .Center }, mut v) { mut v =>
                 if s.prefs.title && !upright(e) { draw_caption(s.caption, room, s.prefs, mut v) }
             }
             draw_lamp_button(s, n, box_w, mut v)
@@ -571,6 +577,7 @@ fn draw_popup(s: State, mut v: ui.View<Msg>) {
             v.text("name", s.apps[i].name, v.style(ui.Style { color: .Some(paper()), font: mono() }))
         }
         .TrayList(_) => v.col("tray", ui.Box { h: .Fill, style: frame }) { mut v => draw_tray(s.tray, mut v) }
+        .More => v.col("more", ui.Box { h: .Fill, style: frame }) { mut v => draw_more_list(s, w, mut v) }
         .Preview(i) => v.row("preview", ui.Box { h: .Fill, gap: POPUP_PAD, style: frame }) { mut v => draw_preview(s, i, w, mut v) }
         .Note => v.col("card", ui.Box { h: .Fill, style: frame }) { mut v => draw_card(s.toasts.note, !has_room(s, s.at), mut v) }
         .Prefs(_, _) => v.col("prefs", ui.Box { h: .Fill, style: frame }) { mut v => draw_prefs(s, mut v) }

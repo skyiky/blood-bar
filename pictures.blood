@@ -102,15 +102,22 @@ fn ask_icons(mut s: State, n: u64) needs { Native, std.sys.Fs } {
     for i in 0..s.apps.len() {
         if s.apps[i].looks[n].icon_tried || s.apps[i].name.is_empty() { continue }
         s.apps[i].looks[n].icon_tried = true
-        let path = "${s.dir}\\icons\\${s.apps[i].name}.png"
         s.apps[i].looks[n].face = .None
-        s.apps[i].creature = if !s.prefs.creatures || (std.sys.Fs.exists(path) ?? false) { .None } else { creature_of(s.apps[i].id, s.apps[i].exe) }
-        s.tickets += 1
-        s.apps[i].looks[n].ticket = s.tickets
-        if s.apps[i].creature is .Some(_) { continue }
-        let hwnd: u64 = if s.apps[i].tasks.is_empty() { 0 } else { s.apps[i].tasks[0].hwnd }
-        Native.icon_ask(s.tickets, std.bytes.of_str(path), std.bytes.of_str(s.apps[i].id), std.bytes.of_str(s.apps[i].exe), hwnd, icon_px(s, n).to_u32())
+        s.apps[i].creature = if !s.prefs.creatures || (std.sys.Fs.exists(own_icon(s, i)) ?? false) { .None } else { creature_of(s.apps[i].id, s.apps[i].exe) }
+        s.apps[i].looks[n].ticket = ask_icon(mut s, i, icon_px(s, n))
     }
+}
+
+/// Where a custom icon for an app would be.
+fn own_icon(s: State, i: u64) -> str { "${s.dir}\\icons\\${s.apps[i].name}.png" }
+
+/// Looks up an app's icon, unless it has a creature. Returns the number of the lookup.
+fn ask_icon(mut s: State, i: u64, size: u64) -> u64 needs { Native } {
+    s.tickets += 1
+    if s.apps[i].creature is .Some(_) { return s.tickets }
+    let hwnd: u64 = if s.apps[i].tasks.is_empty() { 0 } else { s.apps[i].tasks[0].hwnd }
+    Native.icon_ask(s.tickets, std.bytes.of_str(own_icon(s, i)), std.bytes.of_str(s.apps[i].id), std.bytes.of_str(s.apps[i].exe), hwnd, size.to_u32())
+    s.tickets
 }
 
 /// The size of the bar's icons on a screen, in pixels.

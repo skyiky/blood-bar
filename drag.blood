@@ -8,21 +8,22 @@ const DRAG_FROM: f32 = 5.0
 const DRAG_PACE: f32 = 18.0
 
 /// `by` is how far the pointer has moved, counted in buttons. `lost` means that the app is gone, so the rest
-/// of the drag does nothing.
-@derive(Copy) struct Drag { from: u64, by: f32, lost: bool = false }
+/// of the drag does nothing. It can be dropped in the first `places`. If some apps don't fit, the last of those is
+/// the button for them.
+@derive(Copy) struct Drag { from: u64, by: f32, lost: bool = false, places: u64 = std.u64.MAX }
 
 /// The app being dragged.
 fn held_app(s: State) -> Option<u64> { if s.drag is .Some(d) && !d.lost { .Some(d.from) } else { .None } }
 
 /// Where the app being dragged would land.
-fn landing(d: Drag, count: u64) -> u64 { drop_index(d.from, std.f32.round(d.by).to_i64(), count) }
+fn landing(d: Drag, count: u64) -> u64 { drop_index(d.from, std.f32.round(d.by).to_i64(), std.num.min(count, d.places)) }
 
 /// How far from its own place an app belongs during a drag, counted in buttons.
 fn shift_of(drag: Option<Drag>, count: u64, i: u64) -> f32 {
     let .Some(d) = drag else { return 0.0 }
     if d.lost { return 0.0 }
     // It can't leave the row.
-    if i == d.from { return std.num.clamp(d.by, -d.from.to_f32(), (count - 1 - d.from).to_f32()) }
+    if i == d.from { return std.num.clamp(d.by, -d.from.to_f32(), (std.num.min(count, d.places) - 1 - d.from).to_f32()) }
     let to = landing(d, count)
     if i > d.from && i <= to { -1.0 } else if i < d.from && i >= to { 1.0 } else { 0.0 }
 }
@@ -37,7 +38,8 @@ fn unsettled(s: State) -> bool {
 fn drag_app(mut s: State, i: u64, by: f32) {
     if s.drag is .None { hide(mut s) }
     s.hover_done = true
-    s.drag = .Some(Drag { from: i, by })
+    let places = if s.drag is .Some(d) { d.places } else { std.num.max(i, shown_on(s, s.screens[s.over])) + 1 }
+    s.drag = .Some(Drag { from: i, by, places })
     s.apps[i].shift = shift_of(s.drag, s.apps.len(), i)
 }
 
@@ -70,7 +72,7 @@ fn land(mut s: State) -> bool {
     move_app(mut s.apps, d.from, to)
     for i in 0..count { s.apps[i].shift -= i.to_f32() }
     s.active_app = find_app(s.apps, used)
-    // The pointer is still on it, unless it went past the end of the row.
-    s.hover = if s.hover is .Some(_) && std.f32.abs(d.by - (to.to_f32() - d.from.to_f32())) <= 0.5 { .Some(to) } else { .None }
+    // The pointer is still on it, unless it went past the end of the row or to the apps that don't fit.
+    s.hover = if s.hover is .Some(_) && to + 1 < d.places && std.f32.abs(d.by - (to.to_f32() - d.from.to_f32())) <= 0.5 { .Some(to) } else { .None }
     true
 }

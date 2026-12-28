@@ -51,10 +51,10 @@ test "pins survive saving, and running apps are not saved" {
 }
 
 test "menus match what the app can do" {
-    let idle = app_menu(pin("Chrome"), 0)
+    let idle = app_menu(pin("Chrome"), 0, false)
     assert idle.len() == 3 && idle[0].label == "Open" && idle[2].label == "Unpin"
     let store = App { id: "Term!App", exe: "", name: "Term", tasks: [Task { hwnd: 1, title: "" }, Task { hwnd: 2, title: "" }] }
-    let items = app_menu(store, 0)
+    let items = app_menu(store, 0, false)
     assert items.len() == 3
     assert items[0].label == "New window" && items[1].label == "Pin" && items[2].label == "Close 2 windows"
 }
@@ -668,7 +668,7 @@ test "the lamp stays in the middle until the apps need the space" {
     for i in 0..60u64 {
         s.apps.push(pin("$i"))
         let (left, wide) = prompt_spot(s, s.screens[0])
-        assert left >= apps_end(s) || wide == cell_w(s.prefs)
+        assert left >= apps_end(s, s.screens[0]) || wide == cell_w(s.prefs)
         let (fx, _, fw, _) = prompt_frame(s)
         assert fw == SEARCH_W && fx >= 0.0 && fx + fw <= 1920.0
         // It's below the lamp and in its window, wherever that is.
@@ -1523,7 +1523,7 @@ test "an upright bar has space for everything after the lamp, and a time fits ac
             assert narrow_pt(p) * 5.0 * LETTER <= bar_h(p) && narrow_pt(p) >= 8.0 && clock_h(p) >= narrow_pt(p) * 2.6 + scaled(p, 6)
             let s = State { prefs: p, screens: [Screen { width: 1280.0, height: 720.0 }] }
             let (x, w) = prompt_spot(s, s.screens[0])
-            assert x >= apps_end(s) && x + w + tail_w(p) <= 720.0
+            assert x >= apps_end(s, s.screens[0]) && x + w + tail_w(p) <= 720.0
             h += 2
         }
     }
@@ -1696,7 +1696,7 @@ test "right-clicking one tray icon after another keeps the list open" {
 }
 
 fn four_apps() -> State {
-    let s = State { apps: [pin("a"), pin("b"), pin("c"), pin("d")], active_app: .Some(1) }
+    let s = State { apps: [pin("a"), pin("b"), pin("c"), pin("d")], active_app: .Some(1), screens: [Screen { width: 1920.0, height: 1080.0 }] }
     s
 }
 
@@ -1796,4 +1796,111 @@ test "frames wait for the display, or for a timer when it's off" {
     // It tries again later.
     now += PACE_REST_NS
     assert keeps_pace(mut p, now)
+}
+
+/// A bar with this many apps, on a screen this large.
+fn many_apps(count: u64, w: f32, h: f32, edge: Edge) -> State {
+    let s = State { prefs: Prefs { edge }, screens: [Screen { width: w, height: h }] }
+    for i in 0..count { s.apps.push(pin("app$i")) }
+    s
+}
+
+test "apps that don't fit go behind a button, and nothing reaches the clock on any edge" {
+    for e in all_edges() {
+        for size in [(1280.0f32, 720.0f32), (1920.0f32, 1200.0f32), (2560.0f32, 1440.0f32)] {
+            for height in [MIN_HEIGHT, 42, MAX_HEIGHT] {
+                for count in 0..80u64 {
+                    let s = many_apps(count, size.0, size.1, e)
+                    s.prefs.height = height
+                    let c = s.screens[0]
+                    let (shown, slots) = (shown_on(s, c), slots_on(s, c))
+                    assert if shown == count { slots == count } else { slots == shown + 1 && slots == places_on(s.prefs, c) }
+                    let (x, w) = prompt_spot(s, c)
+                    assert shown == count || shown >= 2
+                    assert x >= apps_end(s, c) - 0.01 && x + w <= long_of(s.prefs, c) - tail_w(s.prefs) + 0.01
+                }
+            }
+        }
+    }
+    // The last app only goes when there really is no space for it.
+    let s = many_apps(100, 1920.0, 1200.0, .Top)
+    let most = places_on(s.prefs, s.screens[0])
+    assert shown_on(many_apps(most, 1920.0, 1200.0, .Top), s.screens[0]) == most && shown_on(many_apps(most + 1, 1920.0, 1200.0, .Top), s.screens[0]) == most - 1
+}
+
+test "the button shows what needs attention behind it, and only that" {
+    let s = many_apps(60, 1920.0, 1200.0, .Top)
+    let c = s.screens[0]
+    let shown = shown_on(s, c)
+    s.active_app = .Some(shown - 1)
+    s.apps[0].flash = true
+    s.apps[0].badge_rev = 1
+    assert behind_on(s, c) == Behind {}
+    s.active_app = .Some(shown)
+    s.apps[59].flash = true
+    s.apps[58].badge_rev = 3
+    s.apps[57].tasks = [Task { hwnd: 7, title: "" }]
+    assert behind_on(s, c) == Behind { active: true, flash: true, running: true, badge: true }
+}
+
+test "the list has every app that isn't on the bar, and stays on the screen" {
+    for e in all_edges() {
+        for count in [12u64, 40, 90] {
+            let s = many_apps(count, 1280.0, 720.0, e)
+            let c = s.screens[0]
+            open_more(mut s)
+            if shown_on(s, c) == count { assert s.popup is .None; continue }
+            assert s.popup is .More && s.popup_stays
+            let (cols, rows) = more_grid(s.prefs, c, count - shown_on(s, c))
+            assert cols * rows >= count - shown_on(s, c) && (cols - 1) * rows < count - shown_on(s, c)
+            let at = spot(popup_frame(s))
+            assert within(at, Spot { x: 0.0, y: 0.0, w: 1280.0, h: 720.0 }) && !overlap(at, bar_spot(s.prefs, c))
+            // Menus of those apps open from the same button.
+            show(mut s, .Menu(count - 1), true)
+            assert menu_items(s)[2].label == "Move to the bar" || menu_items(s)[3].label == "Move to the bar"
+            assert app_center(s, c, count - 1) == app_center(s, c, shown_on(s, c))
+            show(mut s, .Menu(0), true)
+            for it in menu_items(s) { assert it.label != "Move to the bar" }
+            // Again closes it.
+            open_more(mut s)
+            assert s.popup is .More
+            open_more(mut s)
+            assert s.popup is .None
+        }
+    }
+}
+
+test "an app from the list takes the last place on the bar" {
+    let s = many_apps(60, 1920.0, 1200.0, .Top)
+    let shown = shown_on(s, s.screens[0])
+    s.active_app = .Some(50)
+    show(mut s, .Menu(50), true)
+    bring_out(mut s, 50)
+    assert s.apps[shown - 1].id == "app50" && s.apps[shown].id == "app${shown - 1}" && s.apps[51].id == "app51"
+    assert s.active_app == .Some(shown - 1) && s.popup is .None && s.apps.len() == 60
+}
+
+test "an app can be dragged onto the button, but not past it" {
+    let s = many_apps(60, 1920.0, 1200.0, .Top)
+    let shown = shown_on(s, s.screens[0])
+    s.hover = .Some(0)
+    drag_app(mut s, 0, 55.0)
+    assert s.apps[0].shift == shown.to_f32()
+    while glide_apps(mut s, 0.016) {}
+    // The first one behind the button comes out for it.
+    assert s.apps[shown].shift == -1.0 && s.apps[shown + 1].shift == 0.0
+    assert land(mut s) && s.apps[shown].id == "app0" && s.apps[shown - 1].id == "app$shown" && s.hover is .None
+}
+
+test "the same apps can fit on one screen and not on another" {
+    let s = three_screens()
+    while s.apps.len() < 38 { s.apps.push(pin("app${s.apps.len()}")) }
+    fit_looks(mut s)
+    assert shown_on(s, s.screens[0]) < 38 && shown_on(s, s.screens[2]) == 38
+    s.over = 2
+    open_more(mut s)
+    assert s.popup is .None
+    s.over = 0
+    open_more(mut s)
+    assert s.popup is .More && s.at == 0
 }

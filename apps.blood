@@ -20,6 +20,8 @@ struct App {
     badge_rev: i32 = 0
     /// Its pictures, for each screen.
     looks: Vec<Look> = []
+    /// Those in the list of apps that don't fit on the bar, while that's open.
+    listed: Look = Look {}
     progress: Button = Button {}
     /// How far from its place it's drawn, counted in buttons, while apps are being moved.
     shift: f32 = 0.0
