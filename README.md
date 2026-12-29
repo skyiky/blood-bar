@@ -1,6 +1,10 @@
 # Blood Bar
 
-A flat taskbar for any edge of the screen, written in Blood, where each app is a small creature. The lamp in the middle opens apps and asks OpenCode. The Windows taskbar is hidden while the bar runs.
+A flat Windows taskbar for any edge of the screen, written in [Blood](https://github.com/anomalyco/blood), where each app is a small creature. The lamp in the middle opens apps and asks [OpenCode](https://opencode.ai). The Windows taskbar is hidden while the bar runs.
+
+<img src="docs/bar.png" width="700" alt="The left end of the bar: sixteen creatures in a row, all asleep except the crimson one in use">
+
+There's no download, so you [build it yourself](#build-and-run). It's a personal project, only tried on Windows 11.
 
 | Do this | To |
 | --- | --- |
@@ -28,6 +32,8 @@ The window title is off at first. Turned on in the preferences, it's next to the
 The bar is one piece of dark glass that gets lighter towards the windows and ends in a lit rim. A small gap with a soft shadow separates it from them. Its ends lean in from the corners of the screen to the rounded corners of the rim. While a window is maximized they close: they straighten until the bar fills the corners, and the gap turns into a thin black line, so the desktop doesn't show through. Afterwards both go back. Blood that lands there shines through in red until it dries.
 
 ## An app's menu
+
+<img src="docs/menu.png" width="264" alt="A mail app's menu, with New Message, New Event and Open Calendar below the bar's own entries">
 
 Below what the bar can do, an app's menu has its jump list: shortcuts such as **New Message** in Outlook, and the files and folders you pinned or opened last. Over a bar at the bottom it's above. Long lists are cut to eight entries for each group, or fewer on a low screen. The bar only shows them. Pinning a file or removing one still needs the Windows taskbar.
 
@@ -133,7 +139,13 @@ To use your own icon for any app, put a PNG named after the app, such as `Google
 .\bar.exe
 ```
 
-This needs Blood 0.0.22 in `%LOCALAPPDATA%\Programs\Blood`, LLVM 23 in `%LOCALAPPDATA%\Programs\LLVM-23`, and Visual Studio's C++ tools with the Windows SDK. Use `.\dev.ps1` for other Blood commands, such as `.\dev.ps1 check`.
+This needs an x86-64 PC (not ARM) with:
+
+- [Blood 0.0.22](https://github.com/anomalyco/blood/releases/tag/v0.0.22) in `%LOCALAPPDATA%\Programs\Blood`. Other versions may not work, because Blood still changes a lot.
+- [LLVM 23](https://github.com/llvm/llvm-project/releases) in `%LOCALAPPDATA%\Programs\LLVM-23`.
+- Visual Studio's C++ tools with the Windows SDK.
+
+If Blood or LLVM is somewhere else, change the paths in `dev.ps1`. The build runs the tests first. Use `.\dev.ps1` for other Blood commands, such as `.\dev.ps1 check`.
 
 To try the launcher without using the screen, mouse or keyboard, write a script and run it with `play.exe`. It prints what `say` asks for and saves pictures in the folder. `play.blood` lists the steps.
 
@@ -151,6 +163,7 @@ key down
 say after one arrow
 shot request
 ```
+
 | File | Contents |
 | --- | --- |
 | `main.blood` | State, messages and the app loop |
@@ -190,3 +203,7 @@ shot request
 | `tray.c` | Tray icons, badges and progress from other apps |
 | `bar_tests.blood` | Tests |
 | `play.blood` | Tries the bar off screen |
+
+## License
+
+[MIT](LICENSE)
