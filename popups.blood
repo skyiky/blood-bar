@@ -83,6 +83,9 @@ fn open_panel(mut s: State, panel: Panel) needs { Win, Native } {
         s.quick = Quick { bright: Native.brightness(-1).to_i64() }
         s.since_wifi = 0
         take_networks(mut s.quick, networks_text(1))
+        s.quick.sound.rev = Native.outputs_rev()
+        take_outputs(mut s.quick.sound, outputs_text())
+        Native.outputs_ask()
     }
 }
 
@@ -100,6 +103,7 @@ fn watch_panel(mut s: State, step: i64) needs { Win, Native } {
     if at & PRESSED_ESC != 0 { go_back(s); hide(mut s); return }
     if at & PRESSED_ELSEWHERE != 0 || (s.panel_front && front != 0 && front != s.panel_hwnd && !is_bar(s, front)) { hide(mut s); return }
     if !(s.panel is .Quick) { return }
+    watch_sound(mut s.quick.sound, step)
     if !s.quick.joining.is_empty() {
         s.quick.ticks += 1
         if s.quick.ticks > JOIN_TICKS { s.quick.failed = s.quick.joining.clone(); s.quick.joining = "" }

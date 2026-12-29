@@ -65,6 +65,7 @@ const KEY_N: u32 = 0x4E
     OpenTerminal, StopAsk, LeaveTalk, LastQuestion
     SetVolume(i64), SetBright(i64), SetWifi(bool)
     PressNet(str), Password(str), JoinNet, LeaveNet
+    UseOutput(u64), SetBlue(bool)
     /// Months to go forward, or back if negative.
     TurnMonth(i64), ThisMonth
     ScrollNotes(i64), OpenNote(i64), DropNote(i64), DropApp(str, str), ClearNotes, SetQuiet(bool)
@@ -415,6 +416,8 @@ fn update(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Win, Native, s
             if find_net(s.quick, name) is .Some(i) && (s.quick.nets[i].kind is .Open || password.len() >= 8) && !s.quick.nets[i].on { join_net(mut s, name, password) }
         }
         .LeaveNet => { Native.wifi_leave(); s.quick.open = "" }
+        .UseOutput(key) => if choose_output(mut s.quick.sound, key) { Native.output_use(key) }
+        .SetBlue(on) => { s.quick.sound.blue = if on { .On } else { .Off }; Native.bluetooth(if on { 1 } else { 0 }) }
         .TurnMonth(by) => s.day.month = month_after(s.day.month, by)
         .ThisMonth => s.day.month = Date { day: 1, ..s.day.today }
         .ScrollNotes(by) => scroll_notes(mut s.day, by)
@@ -684,6 +687,8 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env } {
         load(mut s)
         scan(mut s)
         Native.status_start()
+        // So that the list is there when quick settings opens.
+        Native.outputs_ask()
         let r = ui.app.Runner.open<Pane, Msg>()
         defer r.close()
         r.font(GLYPHS, "Segoe Fluent Icons")

@@ -25,6 +25,7 @@ bool exe_of(HWND h, wchar_t out[TEXT_CAP]);
 #define ASK_APP (1u << 16) // plus its place in the low byte, and what was held in the next
 void ask_bar(uint32_t what);
 void tell_lookup(void);
+void bar_volume(int32_t level, int32_t delta, uint32_t mute);
 void show_taskbar(void);
 void put_quiet_back(void);
 void bar_notes_stop(void);

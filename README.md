@@ -102,7 +102,11 @@ Win+1 is the first app on the bar, and Win+0 the tenth. After the ones on the ba
 
 ## Quick settings
 
-Quick settings has volume, the built-in screen's brightness and Wi-Fi. Click a network to join it, or the connected one to disconnect. Passwords are shown as you type them. Networks that need more than a password, such as work accounts, open Windows' own list. There's a link to the Windows version.
+Quick settings has volume, sound outputs, the built-in screen's brightness, Bluetooth and Wi-Fi.
+
+Click an output to send the sound there, calls included. Paired Bluetooth headphones are listed while Bluetooth is on, even when they aren't connected. A click connects them, which can take a few seconds, and then the sound follows. The list only appears when there's something to choose from. New headphones are paired in Windows, under **Bluetooth settings**. Windows has no documented way to choose the output, so an update could stop that from working.
+
+Click a network to join it, or the connected one to disconnect. Passwords are shown as you type them. Networks that need more than a password, such as work accounts, open Windows' own list. There's a link to the Windows version.
 
 ## Calendar and notifications
 
@@ -204,6 +208,7 @@ shot request
 | `ask.blood` | Requests to OpenCode, its events, and laying out the answer |
 | `needs.blood` | Permissions and questions from OpenCode: reading, showing and answering them |
 | `quick.blood` | The quick settings panel: volume, brightness and Wi-Fi |
+| `sound.blood`, `sound.c` | Sound outputs and Bluetooth in quick settings |
 | `day.blood` | The panel behind the clock: the calendar and the notifications |
 | `toast.blood` | New notifications on the lamp |
 | `win.blood` | Win32 calls and window filtering |

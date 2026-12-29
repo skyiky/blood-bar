@@ -2008,3 +2008,53 @@ test "a menu that had to wait opens on the screen it was asked for on" {
     got_jumps(mut s, "", 0)
     assert s.popup is .Menu(1) && s.at == 2
 }
+
+const OUTPUTS: str = "on\n11\t1\t1\t1\t0\tSpeakers\tRealtek(R) Audio\n12\t3\t0\t0\t1\tHeadphones\tAnna's AirPods\n13\t9\t1\t0\t0\t2 - HISENSE\tAMD High Definition Audio Device\nbroken\n"
+
+test "sound outputs are listed with the name that tells them apart" {
+    let (blue, all) = parse_outputs(OUTPUTS)
+    assert blue == .On && all.len() == 3
+    assert all[0].name == "HISENSE" && all[0].kind == .Screen && all[0].maker.is_empty()
+    assert all[1].name == "Speakers" && all[1].used && all[1].maker == "Realtek(R) Audio"
+    // Paired but not connected, so it's last.
+    assert all[2].name == "Anna's AirPods" && !all[2].live && all[2].blue && all[2].maker.is_empty()
+    assert parse_outputs("").0 == .None && parse_outputs("none\n").0 == .None && parse_outputs("off\n").0 == .Off
+    assert without_number("Mix 3 - 4") == "Mix 3 - 4" && without_number("Speakers") == "Speakers" && without_number("1 - A - B") == "A - B"
+}
+
+test "choosing an output shows at once, and headphones are connected first" {
+    let q = Sound {}
+    take_outputs(mut q, OUTPUTS)
+    assert !choose_output(mut q, 11) && !choose_output(mut q, 99)
+    assert choose_output(mut q, 13) && q.outputs[0].used && !q.outputs[1].used && q.linking == 0
+    // The sound stays where it is until they're there.
+    assert choose_output(mut q, 12) && q.linking == 12 && q.outputs[0].used && output_note(q, q.outputs[2]) == "connecting"
+    assert !choose_output(mut q, 12)
+    take_outputs(mut q, OUTPUTS)
+    assert q.linking == 12
+    take_outputs(mut q, "on\n11\t1\t1\t0\t0\tSpeakers\tRealtek(R) Audio\n12\t3\t1\t1\t1\tHeadphones\tAnna's AirPods\n")
+    assert q.linking == 0 && q.failed == 0 && q.outputs[0].used && output_note(q, q.outputs[0]) == ""
+}
+
+test "headphones that can't be connected say so, and can be tried again" {
+    let q = Sound {}
+    take_outputs(mut q, OUTPUTS)
+    assert choose_output(mut q, 12)
+    for _ in 0..LINK_TICKS + 1 { wait_link(mut q) }
+    assert q.linking == 0 && output_note(q, q.outputs[2]) == "couldn't connect" && output_note(q, q.outputs[1]) == "Realtek(R) Audio"
+    assert choose_output(mut q, 12) && q.failed == 0 && q.linking == 12
+    // Without Bluetooth they're gone, and so is the wait.
+    take_outputs(mut q, "off\n11\t1\t1\t1\t0\tSpeakers\tRealtek(R) Audio\n")
+    assert q.linking == 0 && q.blue == .Off
+}
+
+test "a single output isn't listed, unless it isn't in use" {
+    let s = State { screens: [Screen { width: 1000.0 }], status: Status { volume: 40 } }
+    let before = quick_height(s)
+    take_outputs(mut s.quick.sound, "none\n11\t1\t1\t1\t0\tSpeakers\tRealtek(R) Audio\n")
+    assert quick_height(s) == before
+    take_outputs(mut s.quick.sound, "off\n11\t1\t1\t1\t0\tSpeakers\tRealtek(R) Audio\n")
+    assert quick_height(s) == before + ROW_H
+    take_outputs(mut s.quick.sound, OUTPUTS)
+    assert quick_height(s) == before + ROW_H * 4.0
+}

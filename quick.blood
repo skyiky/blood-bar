@@ -1,4 +1,4 @@
-/// The quick settings panel: volume, brightness and Wi-Fi.
+/// The quick settings panel: volume, sound outputs, brightness, Bluetooth and Wi-Fi.
 namespace bar
 
 const QUICK_W: f32 = 340.0
@@ -16,6 +16,7 @@ struct Net { name: str, signal: i64 = 0, kind: NetKind = .Key, saved: bool = fal
 struct Quick {
     /// The built-in screen's brightness, or -1 without one.
     bright: i64 = -1
+    sound: Sound = Sound {}
     wifi: Wifi = .None
     nets: Vec<Net> = []
     /// The network whose row is open, and what's typed there.
@@ -109,7 +110,8 @@ fn has_open_row(q: Quick) -> bool { if find_net(q, q.open) is .Some(i) { i < NET
 
 fn quick_height(s: State) -> f32 {
     let q = s.quick
-    let rows = nets_shown(q) + 5
+    let rows = nets_shown(q) + outputs_shown(q.sound) + 5
+    if !(q.sound.blue is .None) { rows += 1 }
     if s.status.volume >= 0 { rows += 1 }
     if q.bright >= 0 { rows += 1 }
     if !wifi_note(q).is_empty() { rows += 1 }
@@ -179,8 +181,14 @@ fn draw_quick_panel(s: State, mut v: ui.View<Msg>) {
     v.key(.Escape, ui.Mods {}, .Dismiss)
     if has_open_row(q) { v.key(.Enter, ui.Mods {}, .JoinNet) }
     if s.status.volume >= 0 { draw_level("volume", "Volume", s.status.volume.to_i64(), s.status.muted != 0, { n => .SetVolume(n) }, mut v) }
+    for i in 0..outputs_shown(q.sound) { draw_output(q.sound, q.sound.outputs[i], i, mut v) }
     if q.bright >= 0 { draw_level("bright", "Brightness", q.bright, false, { n => .SetBright(n) }, mut v) }
     draw_rule("top", 9.0, mut v)
+    if !(q.sound.blue is .None) {
+        let blue = q.sound.blue is .On
+        draw_check("Bluetooth", blue, false, "blue", mut v)
+        v.on_click(.SetBlue(!blue))
+    }
     let on = !(q.wifi is .None | .Off)
     draw_check("Wi-Fi", on, q.wifi is .None, "wifi", mut v)
     if !(q.wifi is .None) { v.on_click(.SetWifi(!on)) }

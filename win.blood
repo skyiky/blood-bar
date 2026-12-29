@@ -71,6 +71,11 @@ extern service Native {
     fn wifi_list(scan: u32, mut out: [u8]) -> u64 = "bar_wifi_list"
     fn wifi_radio(on: u32) = "bar_wifi_radio"
     fn wifi_leave() = "bar_wifi_leave"
+    fn outputs_ask() = "bar_outputs_ask"
+    fn outputs_rev() -> u32 = "bar_outputs_rev"
+    fn outputs_list(mut out: [u8]) -> u64 = "bar_outputs_list"
+    fn output_use(key: u64) = "bar_output_use"
+    fn bluetooth(on: u32) = "bar_bluetooth"
     fn wifi_join(ssid: [u8], key: [u8]) = "bar_wifi_join"
     fn panels_stop() = "bar_panels_stop"
 
@@ -323,6 +328,13 @@ fn release_edge(hwnd: u64) needs { Win } {
 fn networks_text(scan: u32) -> str needs { Native } {
     let buf = std.Vec.filled<u8>(16384, 0)
     let n = Native.wifi_list(scan, mut buf)
+    text_of(buf, n)
+}
+
+/// The last list of sound outputs.
+fn outputs_text() -> str needs { Native } {
+    let buf = std.Vec.filled<u8>(16384, 0)
+    let n = Native.outputs_list(mut buf)
     text_of(buf, n)
 }
 

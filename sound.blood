@@ -1,0 +1,124 @@
+/// Where the sound goes, in the quick settings: the outputs, paired headphones that can be connected, and Bluetooth.
+namespace bar
+
+const OUTPUTS_SHOWN: u64 = 8
+/// How many ticks to wait for headphones before giving up. The bar's own thread gives up a little sooner.
+const LINK_TICKS: u64 = 340
+/// How often the list is read while the panel is open.
+const SOUND_MS: i64 = 1000
+
+@derive(Copy, Eq) enum Blue { None, Off, On }
+@derive(Copy, Eq) enum OutputKind { Speakers, Headphones, Headset, Screen }
+
+struct Output { key: u64, kind: OutputKind = .Speakers, live: bool = true, used: bool = false, blue: bool = false, name: str, maker: str = "" }
+
+struct Sound {
+    blue: Blue = .None
+    outputs: Vec<Output> = []
+    /// The list that's shown, counted by `bar_outputs_rev`.
+    rev: u32 = 0
+    since: i64 = 0
+    /// The headphones being connected, for how long, and those that couldn't be.
+    linking: u64 = 0
+    ticks: u64 = 0
+    failed: u64 = 0
+}
+
+/// Without the number that Windows puts in front of a screen's name, as in "2 - DELL U2720Q".
+fn without_number(name: str) -> str {
+    let part = name.split(" - ")
+    if part.len() < 2 || (std.num.parse_i64(part[0]) ?? -1) < 0 { return name.clone() }
+    name[part[0].len() + 3..name.len()].clone()
+}
+
+/// Reads what `bar_outputs_list` writes. Connected outputs come first, and otherwise it's by name, so choosing one
+/// doesn't move it.
+fn parse_outputs(text: str) -> (Blue, Vec<Output>) {
+    let lines = text.lines()
+    let out: Vec<Output> = []
+    if lines.is_empty() { return (.None, move out) }
+    let blue: Blue = match lines[0].trim() { "on" => .On, "off" => .Off, _ => .None }
+    for i in 1..lines.len() {
+        let part = lines[i].split("\t")
+        if part.len() != 7 { continue }
+        let kind: OutputKind = match part[1] { "3" => .Headphones, "5" => .Headset, "9" => .Screen, _ => .Speakers }
+        let wireless = part[4] == "1"
+        // All headphones are called "Headphones", and the maker is what Bluetooth ones are really called. For a screen
+        // it's only the graphics card.
+        let (name, maker) = if wireless && !part[6].trim().is_empty() { (part[6].trim().clone(), "") } else { (without_number(part[5].trim()), if kind is .Screen { "" } else { part[6].trim().clone() }) }
+        out.push(Output { key: (std.num.parse_i64(part[0]) ?? 0).to_u64(), kind, live: part[2] == "1", used: part[3] == "1", blue: wireless, name: move name, maker: move maker })
+    }
+    out.sort_by { a, b => if a.live != b.live { if a.live { .Less } else { .Greater } } else { std.text.cmp(a.name, b.name) } }
+    (blue, move out)
+}
+
+/// Takes in a new list, and notices when headphones are connected.
+fn take_outputs(mut q: Sound, text: str) {
+    let (blue, outputs) = parse_outputs(text)
+    q.blue = blue
+    q.outputs = move outputs
+    if q.linking == 0 { return }
+    let there = false
+    for o in q.outputs { if o.key == q.linking { there = true; if o.used { q.linking = 0; return } } }
+    // Bluetooth was turned off.
+    if !there { q.linking = 0 }
+}
+
+/// How many are listed: none when there's nothing to choose from.
+fn outputs_shown(q: Sound) -> u64 {
+    for o in q.outputs { if !o.used { return std.num.min(q.outputs.len(), OUTPUTS_SHOWN) } }
+    0
+}
+
+fn output_note(q: Sound, o: Output) -> str {
+    if o.key == q.linking { "connecting" }
+    else if o.key == q.failed { "couldn't connect" }
+    else if !o.live { "not connected" }
+    else { o.maker.clone() }
+}
+
+/// Reads the list now and then while it's shown.
+fn watch_sound(mut q: Sound, step: i64) needs { Native } {
+    let rev = Native.outputs_rev()
+    if rev != q.rev { q.rev = rev; take_outputs(mut q, outputs_text()) }
+    if q.linking != 0 { wait_link(mut q) }
+    q.since += step
+    if q.since >= SOUND_MS { q.since = 0; Native.outputs_ask() }
+}
+
+fn wait_link(mut q: Sound) {
+    q.ticks += 1
+    if q.ticks > LINK_TICKS { q.failed = q.linking; q.linking = 0 }
+}
+
+/// Answers a click on an output. True if the sound should go there.
+fn choose_output(mut q: Sound, key: u64) -> bool {
+    for i in 0..q.outputs.len() {
+        if q.outputs[i].key != key { continue }
+        if q.outputs[i].used || q.linking == key { return false }
+        q.failed = 0
+        q.ticks = 0
+        q.linking = if q.outputs[i].live { 0 } else { key }
+        // Shown right away, although Windows takes a moment.
+        if q.outputs[i].live { for k in 0..q.outputs.len() { q.outputs[k].used = k == i } }
+        return true
+    }
+    false
+}
+
+fn output_glyph(k: OutputKind) -> str { match k { .Speakers => "\u{E7F5}", .Headphones => "\u{E7F6}", .Headset => "\u{E95B}", .Screen => "\u{E7F4}" } }
+
+fn draw_output(q: Sound, o: Output, i: u64, mut v: ui.View<Msg>) {
+    let row = v.style(ui.Style { hover_bg: .Some(ui.Color.from_rgb(0x1c1c20, 1.0)), corners: .Sharp })
+    let glyph = v.style(ui.Style { color: .Some(if o.used { ink() } else { quiet() }), font: ui.Font.sized(14.0, GLYPHS) })
+    let label = v.style(ui.Style { color: .Some(if o.used { white() } else if o.live { ui.Color.from_rgb(0xc8c8cc, 1.0) } else { quiet() }), hover_color: .Some(white()), inherit_hover: true, font: mono() })
+    let note = v.style(ui.Style { color: .Some(if o.key == q.failed { ink() } else { quiet() }), font: ui.Font.sized(11.0, ui.FACE_MONO) })
+    let said = clip(output_note(q, o), 18)
+    v.row_at("output", i, ui.Box { h: .Fixed(ROW_H), align: .Center, gap: 10.0, pad: ui.Insets.xy(10.0, 0.0), style: row }) { mut v =>
+        v.text("kind", output_glyph(o.kind), glyph)
+        v.text("name", clip(o.name, 22), label)
+        v.space()
+        v.text("note", said, note)
+    }
+    v.on_click(.UseOutput(o.key))
+}

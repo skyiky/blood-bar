@@ -47,7 +47,7 @@ fn play_step(mut s: State, mut r: ui.app.Runner<Pane, Msg>, line: str) -> bool n
         "size" => { s.prefs = resized(s.prefs, .Bar, whole(rest)); r.invalidate_all() }
         // The edge of the screen the bar is on.
         "edge" => for e in all_edges() { if rest == edge_key(e) { set_prefs(mut s, Prefs { edge: e, ..s.prefs }); r.invalidate_all() } }
-        "open" => if rest == "day" { open_panel(mut s, .Day) } else { open_panel(mut s, .Prompt); s.prompt.talking = wants_look(s.ask) }
+        "open" => if rest == "day" { open_panel(mut s, .Day) } else if rest == "quick" { open_panel(mut s, .Quick); s.quick = Quick { bright: 70 } } else { open_panel(mut s, .Prompt); s.prompt.talking = wants_look(s.ask) }
         // Lines like those of `bar_notes_list`, with `|` for tabs and `/` between the texts. The IDs are
         // too large to be real ones. Those that weren't there the last time pop up.
         "notes" => {
@@ -55,6 +55,9 @@ fn play_step(mut s: State, mut r: ui.app.Runner<Pane, Msg>, line: str) -> bool n
             for one in rest.split(" ;; ") { text.push("\n"); text.push(std.text.replace(std.text.replace(one, "|", "\t"), "/", "\u{0B}")) }
             if take_notes(mut s.day, text) { collect_toasts(mut s) }
         }
+        // Lines like those of `bar_outputs_list` and `bar_wifi_list`, for quick settings while it's open.
+        "outputs" => { take_outputs(mut s.quick.sound, std.text.replace(std.text.replace(rest, " ;; ", "\n"), "|", "\t")); r.invalidate_all() }
+        "networks" => { take_networks(mut s.quick, std.text.replace(std.text.replace(rest, " ;; ", "\n"), "|", "\t")); r.invalidate_all() }
         // The volume and the battery's charge.
         "status" => { s.status = Status { volume: whole(part[1]).to_i32(), battery: whole(part[2]).to_i32(), network: 1 }; r.invalidate_all() }
         // Another tray icon, without a picture.
