@@ -213,20 +213,73 @@ uint32_t bar_apps_icon(const uint8_t *id, size_t id_n, uint32_t size, uint8_t *o
 
 // ---------------------------------------------------------------- the Windows key
 
-#define MASK_KEY 0xE8 // assigned to nothing
+// Keys assigned to nothing. If another program has the first as a hotkey, the next will do.
+static const WORD kMaskKeys[] = {0xE8, 0x97, 0x98, 0x9F};
 
 static volatile LONG g_win_on;
 static HANDLE g_win_thread;
 static DWORD g_win_tid;
-static bool g_masked;
+
+// Win plus a number, and what else is held. Windows has the same ones for its own taskbar.
+static const UINT kHow[] = {0, MOD_SHIFT, MOD_CONTROL, MOD_ALT, MOD_CONTROL | MOD_SHIFT};
+#define HOWS (int)(sizeof kHow / sizeof *kHow)
+static WORD g_masks[HOWS]; // the key that's a hotkey along with each, or 0
+
+// What was pressed, until the hotkey for it arrives. Only the keyboard thread uses it.
+static struct { uint32_t what; DWORD at; } g_asked[8];
+static int g_asked_n;
 
 static void send_key(WORD vk, DWORD flags) {
     INPUT i = {.type = INPUT_KEYBOARD, .ki = {.wVk = vk, .dwFlags = flags}};
     SendInput(1, &i, sizeof i);
 }
 
-// Pressing the Windows key alone opens the prompt instead of Start. Shortcuts such as Win+E aren't touched,
-// and neither are key presses made by programs, including the bar's own.
+// A key pressed in between keeps Windows' Start closed. It's also a hotkey, because Windows only lets a
+// program bring a window to the front in answer to one.
+static void ask_with_hotkey(uint32_t what, WORD mask) {
+    if (g_asked_n == 8) return;
+    g_asked[g_asked_n].what = what;
+    g_asked[g_asked_n++].at = GetTickCount();
+    send_key(mask, 0);
+    send_key(mask, KEYEVENTF_KEYUP);
+}
+
+// Passes on what was asked for, unless its hotkey never came and this one is for something later.
+static void answer_hotkey(void) {
+    for (int i = 0; i < g_asked_n; i++) if (GetTickCount() - g_asked[i].at < 1000) ask_bar(g_asked[i].what);
+    g_asked_n = 0;
+}
+
+static bool is_down(int vk) { return GetAsyncKeyState(vk) & 0x8000; }
+
+// Which of `kHow` is held along with the Windows key, or -1.
+static int how_held(void) {
+    if (!is_down(VK_LWIN) && !is_down(VK_RWIN)) return -1;
+    UINT mods = (is_down(VK_SHIFT) ? MOD_SHIFT : 0) | (is_down(VK_CONTROL) ? MOD_CONTROL : 0) | (is_down(VK_MENU) ? MOD_ALT : 0);
+    for (int i = 0; i < HOWS; i++) if (kHow[i] == mods && g_masks[i]) return i;
+    return -1;
+}
+
+// Win plus a number is for the bar's apps, whose order Windows doesn't know. True if Windows shouldn't get the key.
+static bool take_number(DWORD vk, bool down) {
+    static uint32_t taken; // numbers whose release is still to come
+    if (vk < '0' || vk > '9') return false;
+    uint32_t n = vk == '0' ? 9 : vk - '1', bit = 1u << n;
+    if (!down) {
+        bool ours = taken & bit;
+        taken &= ~bit;
+        return ours;
+    }
+    int how = g_win_on ? how_held() : -1;
+    if (how < 0) return false;
+    // It repeats while it's held.
+    if (!(taken & bit)) ask_with_hotkey(ASK_APP | (uint32_t)how << 8 | n, g_masks[how]);
+    taken |= bit;
+    return true;
+}
+
+// Pressing the Windows key alone opens the prompt instead of Start. Other shortcuts such as Win+E aren't
+// touched, and neither are key presses made by programs, including the bar's own.
 static LRESULT CALLBACK key_proc(int code, WPARAM w, LPARAM l) {
     static bool alone, held;
     static DWORD last;
@@ -235,6 +288,7 @@ static LRESULT CALLBACK key_proc(int code, WPARAM w, LPARAM l) {
     bool down = w == WM_KEYDOWN || w == WM_SYSKEYDOWN;
     if (k->vkCode != VK_LWIN && k->vkCode != VK_RWIN) {
         if (down) alone = false;
+        if (take_number(k->vkCode, down)) return 1;
     } else if (down) {
         // The release is never seen if Win+L locked the screen, so an old press doesn't count as held.
         if (!held || k->time - last > 1500)
@@ -243,11 +297,8 @@ static LRESULT CALLBACK key_proc(int code, WPARAM w, LPARAM l) {
         last = k->time;
     } else {
         held = false;
-        if (alone && g_masked && g_win_on) {
-            // A key pressed in between keeps Windows' Start closed. It's also a hotkey, because Windows
-            // only lets a program come to the front in answer to one.
-            send_key(MASK_KEY, 0);
-            send_key(MASK_KEY, KEYEVENTF_KEYUP);
+        if (alone && g_masks[0] && g_win_on) {
+            ask_with_hotkey(ASK_PROMPT, g_masks[0]);
             send_key((WORD)k->vkCode, KEYEVENTF_KEYUP | KEYEVENTF_EXTENDEDKEY);
             return 1;
         }
@@ -258,12 +309,14 @@ static LRESULT CALLBACK key_proc(int code, WPARAM w, LPARAM l) {
 static DWORD WINAPI win_thread(void *arg) {
     (void)arg;
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST); // every key press waits for the hook
-    g_masked = RegisterHotKey(NULL, 1, MOD_WIN | MOD_NOREPEAT, MASK_KEY);
+    for (int i = 0; i < HOWS; i++)
+        for (int k = 0; k < (int)(sizeof kMaskKeys / sizeof *kMaskKeys) && !g_masks[i]; k++)
+            if (RegisterHotKey(NULL, 1 + i, MOD_WIN | MOD_NOREPEAT | kHow[i], kMaskKeys[k])) g_masks[i] = kMaskKeys[k];
     HHOOK hook = SetWindowsHookExW(WH_KEYBOARD_LL, key_proc, GetModuleHandleW(NULL), 0);
     MSG m;
-    while (GetMessageW(&m, NULL, 0, 0) > 0) if (m.message == WM_HOTKEY) ask_for_prompt();
+    while (GetMessageW(&m, NULL, 0, 0) > 0) if (m.message == WM_HOTKEY) answer_hotkey();
     if (hook) UnhookWindowsHookEx(hook);
-    if (g_masked) UnregisterHotKey(NULL, 1);
+    for (int i = 0; i < HOWS; i++) if (g_masks[i]) UnregisterHotKey(NULL, 1 + i);
     return 0;
 }
 

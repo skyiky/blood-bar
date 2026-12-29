@@ -1983,3 +1983,28 @@ test "a menu waits for the list, and one that comes later doesn't change it" {
     got_jumps(mut s, "", 0)
     assert s.popup is .BarMenu(_)
 }
+
+test "Win plus a number says which app, and what to do with it" {
+    assert shortcut_of(0x10000) == Shortcut { place: 0, how: .Switch } && shortcut_of(0x10009) == Shortcut { place: 9, how: .Switch }
+    assert shortcut_of(0x10102) == Shortcut { place: 2, how: .New } && shortcut_of(0x10202) == Shortcut { place: 2, how: .Last }
+    assert shortcut_of(0x10302) == Shortcut { place: 2, how: .Menu } && shortcut_of(0x10402) == Shortcut { place: 2, how: .Admin }
+}
+
+test "an app's number goes to its last window first, and then through all of them" {
+    let a = pin("a")
+    a.tasks = [Task { hwnd: 1, title: "" }, Task { hwnd: 2, title: "" }, Task { hwnd: 3, title: "" }]
+    // Something else is in front.
+    assert window_after(a, 9, 2) == 2
+    assert window_after(a, 2, 2) == 3 && window_after(a, 3, 3) == 1 && window_after(a, 1, 1) == 2
+    // The only one stays, and is minimized by pressing it again.
+    a.tasks = [Task { hwnd: 1, title: "" }]
+    assert window_after(a, 1, 1) == 1 && window_after(a, 0, 1) == 1
+}
+
+test "a menu that had to wait opens on the screen it was asked for on" {
+    let s = three_screens()
+    s.jumps = Jumps { id: s.apps[1].id.clone(), ticket: 1, asked: 1, waits: s.apps[1].id.clone(), over: 2 }
+    s.over = 0
+    got_jumps(mut s, "", 0)
+    assert s.popup is .Menu(1) && s.at == 2
+}

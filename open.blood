@@ -161,3 +161,53 @@ fn click(mut s: State, i: u64) needs { Win, Native } {
     else if n == 1 { pick(s.apps[i].tasks[0].hwnd, true) }
     else if !open { show(mut s, .Preview(i), true) }
 }
+
+/// Win plus a number: the place of an app, and what else was held.
+@derive(Copy, Eq) enum How { Switch, New, Last, Menu, Admin }
+@derive(Copy, Eq) struct Shortcut { place: u64, how: How }
+
+/// Reads what `bar_take_key` returns.
+fn shortcut_of(key: u32) -> Shortcut {
+    let how: How = match (key >> 8) & 0xFF { 1 => .New, 2 => .Last, 3 => .Menu, 4 => .Admin, _ => .Switch }
+    Shortcut { place: (key & 0xFF).to_u64(), how }
+}
+
+/// The window an app's shortcut goes to. `front` is the one in front and `last` the app's own last used one.
+/// Pressed again, it goes through all of them.
+fn window_after(a: App, front: u64, last: u64) -> u64 {
+    for k in 0..a.tasks.len() { if a.tasks[k].hwnd == front { return a.tasks[(k + 1) % a.tasks.len()].hwnd } }
+    last
+}
+
+/// The app's window that was in front most recently.
+fn last_window(a: App) -> u64 needs { Win } {
+    let at = Win.top_window(0)
+    for _ in 0..4096u64 {
+        if at == 0 { break }
+        if has_task(a.tasks, at) { return at }
+        at = Win.get_window(at, GW_HWNDNEXT)
+    }
+    a.tasks[0].hwnd
+}
+
+/// Does what Win plus a number asks for. Apps count in the order they have on the bar, then in the list behind it.
+fn press_app(mut s: State, by: Shortcut) needs { Win, Native } {
+    s.drag = .None
+    if by.place >= s.apps.len() { return }
+    if by.how is .Menu {
+        hide(mut s)
+        s.over = screen_in_use(s)
+        open_menu(mut s, by.place)
+        return
+    }
+    hide(mut s)
+    s.jumps.waits = ""
+    s.hover_done = true
+    let a = s.apps[by.place]
+    if by.how is .New | .Admin || a.tasks.is_empty() { start(a, if by.how is .Admin { 1 } else { 0 }); return }
+    // One that was just minimized can still count as the one in front.
+    let front = if Win.is_iconic(Win.foreground()) != 0 { 0 } else { Win.foreground() }
+    let last = last_window(a)
+    if by.how is .Last { pick(last, false) } else { pick(window_after(a, front, last), a.tasks.len() == 1) }
+    scan(mut s)
+}

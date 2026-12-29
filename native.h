@@ -21,7 +21,9 @@ typedef struct { uint8_t *px; int w, h; } Pixels; // premultiplied BGRA, top row
 void wide(const uint8_t *s, size_t n, wchar_t out[TEXT_CAP]);
 uint64_t narrow(const wchar_t *w, uint8_t *out, size_t cap);
 bool exe_of(HWND h, wchar_t out[TEXT_CAP]);
-void ask_for_prompt(void);
+#define ASK_PROMPT 0u
+#define ASK_APP (1u << 16) // plus its place in the low byte, and what was held in the next
+void ask_bar(uint32_t what);
 void tell_lookup(void);
 void show_taskbar(void);
 void put_quiet_back(void);

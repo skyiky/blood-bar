@@ -548,12 +548,17 @@ fn join_windows(mut s: State, mut r: ui.app.Runner<Pane, Msg>) needs { Win, Nati
         }
     }
     if flags & FLAG_PROMPT != 0 { s.over = screen_in_use(s); open_panel(mut s, .Prompt) }
+    loop {
+        let key = Native.take_key()
+        if key == 0 { break }
+        press_app(mut s, shortcut_of(key))
+    }
     // Turning do not disturb on or off in Windows counts for the bar too.
     let choice = Native.notes_choice()
     if choice != 0 { s.prefs.quiet = choice == 1 }
     Native.notes_hold(if !takes_over(s) { 0 } else if s.prefs.quiet { 2 } else { 1 })
     settle(mut s)
-    // Over a fullscreen app the bar is hidden, so the key keeps its usual use there.
+    // Over a fullscreen app the bar is hidden, so the key and its numbers keep their usual use there.
     Native.win_key_mine(if s.prefs.win_key && !s.playing { 1 } else { 0 })
     Native.hide_taskbar(if s.prefs.hide_taskbar { 1 } else { 0 })
     if s.popup_hwnd == 0 && !(s.popup is .None) {

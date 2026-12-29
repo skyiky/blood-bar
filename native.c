@@ -30,7 +30,7 @@
 #define KIND_POPUP 0u
 #define KIND_BAR 1u
 #define KIND_PANEL 2u
-#define WM_PROMPT (WM_APP + 0x3b1)
+#define WM_ASKED (WM_APP + 0x3b1)
 #define WM_NEWS (WM_APP + 0x3b2)
 #define NEWS_WINDOWS 1
 #define NEWS_STATUS 2
@@ -58,6 +58,8 @@ static UINT g_shell_hook, g_taskbar_created;
 static uint32_t g_flags;
 static uint64_t g_flash[32];
 static uint32_t g_flash_n;
+static uint32_t g_keys[16]; // Win plus a number, the oldest first
+static uint32_t g_keys_n;
 static HWND g_bars[MAX_SCREENS]; // the first one is on the main screen
 static uint32_t g_heard;         // messages for the bar's windows, apart from news
 static volatile LONG g_news;     // NEWS_ bits
@@ -73,8 +75,8 @@ void tell_lookup(void) { tell(NEWS_LOOKUP); }
 
 uint32_t bar_news(void) { return (uint32_t)InterlockedExchange(&g_news, 0); }
 
-// From the keyboard thread: the Windows key was pressed.
-void ask_for_prompt(void) { if (g_bars[0]) PostMessageW(g_bars[0], WM_PROMPT, 0, 0); }
+// From the keyboard thread: the Windows key was pressed, alone or with a number. `what` is one of the ASK_ values.
+void ask_bar(uint32_t what) { if (g_bars[0]) PostMessageW(g_bars[0], WM_ASKED, what, 0); }
 
 static void post_pointer(HWND h, uint64_t host, uint32_t kind, uint32_t button, LPARAM l) {
     double k = 96.0 / GetDpiForWindow(h) * 16.0;
@@ -89,8 +91,12 @@ static LRESULT CALLBACK bar_proc(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR ki
         case WM_NEWS: return 0;
         // Panels are typed in, so they do take the focus.
         case WM_MOUSEACTIVATE: if (kind == KIND_PANEL) break; return MA_NOACTIVATE;
-        // The event only wakes the app loop, which then reads the flag.
-        case WM_PROMPT: g_flags |= FLAG_PROMPT; blood_ui_post_event(host, EV_MOVE, 0, -1600, -1600); return 0;
+        // The event only wakes the app loop, which then reads the flag or the key.
+        case WM_ASKED:
+            if (w == ASK_PROMPT) g_flags |= FLAG_PROMPT;
+            else if (g_keys_n < 16) g_keys[g_keys_n++] = (uint32_t)w;
+            blood_ui_post_event(host, EV_MOVE, 0, -1600, -1600);
+            return 0;
         case WM_RBUTTONDOWN: SetCapture(h); post_pointer(h, host, EV_DOWN, BUTTON_RIGHT, l); return 0;
         case WM_RBUTTONUP: ReleaseCapture(); post_pointer(h, host, EV_UP, BUTTON_RIGHT, l); return 0;
         case WM_MBUTTONDOWN: SetCapture(h); post_pointer(h, host, EV_DOWN, BUTTON_MIDDLE, l); return 0;
@@ -142,6 +148,14 @@ uint32_t bar_attach(uint64_t hwnd, uint64_t host, uint32_t kind) {
 }
 
 uint32_t bar_take_flags(void) { uint32_t f = g_flags; g_flags = 0; return f; }
+
+// The next Win plus a number, or 0.
+uint32_t bar_take_key(void) {
+    if (!g_keys_n) return 0;
+    uint32_t k = g_keys[0];
+    memmove(g_keys, g_keys + 1, --g_keys_n * sizeof *g_keys);
+    return k;
+}
 
 uint64_t bar_take_flash(void) { return g_flash_n ? g_flash[--g_flash_n] : 0; }
 

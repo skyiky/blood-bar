@@ -29,6 +29,7 @@ extern service Native {
     fn init() = "bar_init"
     fn attach(hwnd: u64, host: u64, kind: u32) -> u32 = "bar_attach"
     fn take_flags() -> u32 = "bar_take_flags"
+    fn take_key() -> u32 = "bar_take_key"
     fn take_flash() -> u64 = "bar_take_flash"
     fn nap(ms: u32) -> u32 = "bar_nap"
     fn news() -> u32 = "bar_news"

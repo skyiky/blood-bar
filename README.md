@@ -15,6 +15,7 @@ There's no download, so you [build it yourself](#build-and-run). It's a personal
 | Drag an app | Reorder it. The others make room, and the order changes when you let go |
 | Click the three dots after the apps | List the apps that don't fit. They take the same clicks as on the bar. |
 | Click the lamp or press the Windows key | Open an app, or ask OpenCode something |
+| Press Win+1 to Win+9, or Win+0 for the tenth | Open an app, switch to it, or minimize it |
 | Click Wi-Fi, volume or battery | Open quick settings |
 | Click the clock | Open the calendar and your notifications |
 | Right-click Wi-Fi, volume, battery or the clock | Open its settings |
@@ -86,7 +87,18 @@ What you ask runs in the folder of your latest OpenCode session. Tab changes it,
 
 This uses the `opencode` command, so it needs OpenCode 2 and uses its default model and permissions. The bar never reads OpenCode's password.
 
-Shortcuts such as Win+E still belong to Windows, and so does the Windows key while a fullscreen app is in front.
+Shortcuts such as Win+E still belong to Windows, and so does the Windows key while a fullscreen app is in front. To give it back for good, turn off **Windows key belongs to the bar** in Preferences.
+
+## Win plus a number
+
+Win+1 is the first app on the bar, and Win+0 the tenth. After the ones on the bar, it counts on through those behind the three dots. If an app has several windows, it goes to the one you used last, and each further press goes to the next. These work with a number too:
+
+| Hold Win and | To |
+| --- | --- |
+| Shift | Open a new window |
+| Ctrl | Switch to the window you used last |
+| Alt | Open the app's menu |
+| Ctrl+Shift | Run it as administrator |
 
 ## Quick settings
 

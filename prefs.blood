@@ -13,7 +13,7 @@ namespace bar
     title: bool = false
     /// Blood drips from the pointer over the bar.
     drip: bool = true
-    /// The Windows key opens the prompt instead of Windows' Start.
+    /// The Windows key opens the prompt instead of Windows' Start, and with a number it's for the bar's apps.
     win_key: bool = true
     /// Keeps the Windows taskbar from appearing.
     hide_taskbar: bool = true
@@ -187,7 +187,7 @@ fn pref_rows() -> Vec<PrefRow> {
         .Switch { toggle: .Motion, label: "Blink and watch the mouse", gap: false }
         .Switch { toggle: .Title, label: "Show the window title", gap: true }
         .Switch { toggle: .Drip, label: "Drip blood from the mouse", gap: false }
-        .Switch { toggle: .WinKey, label: "Windows key opens the prompt", gap: false }
+        .Switch { toggle: .WinKey, label: "Windows key belongs to the bar", gap: false }
         .Switch { toggle: .HideTaskbar, label: "Hide the Windows taskbar", gap: false }
         .Switch { toggle: .Popups, label: "Show new notifications in the bar", gap: false }
         .Switch { toggle: .Login, label: "Start at login", gap: false }
