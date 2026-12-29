@@ -9,8 +9,6 @@ namespace bar
     creatures: bool = true
     color: bool = true
     motion: bool = true
-    /// Keeps a creature awake while its app has a badge.
-    unread: bool = false
     /// Off, because the window mostly shows its title itself.
     title: bool = false
     /// Blood drips from the pointer over the bar.
@@ -29,7 +27,7 @@ namespace bar
 
 @derive(Copy, Eq) enum Size { Bar, Spacing }
 
-@derive(Copy, Eq) enum Toggle { Creatures, Color, Motion, Unread, Title, Drip, WinKey, HideTaskbar, Popups, Quiet, Login }
+@derive(Copy, Eq) enum Toggle { Creatures, Color, Motion, Title, Drip, WinKey, HideTaskbar, Popups, Quiet, Login }
 
 /// The bar height shown as 100%.
 const FULL_SIZE: i64 = 42
@@ -78,7 +76,6 @@ fn is_on(p: Prefs, t: Toggle) -> bool {
         .Creatures => p.creatures
         .Color => p.color
         .Motion => p.motion
-        .Unread => p.unread
         .Title => p.title
         .Drip => p.drip
         .WinKey => p.win_key
@@ -94,7 +91,6 @@ fn with_toggle(p: Prefs, t: Toggle, on: bool) -> Prefs {
         .Creatures => Prefs { creatures: on, ..p }
         .Color => Prefs { color: on, ..p }
         .Motion => Prefs { motion: on, ..p }
-        .Unread => Prefs { unread: on, ..p }
         .Title => Prefs { title: on, ..p }
         .Drip => Prefs { drip: on, ..p }
         .WinKey => Prefs { win_key: on, ..p }
@@ -140,7 +136,6 @@ fn toggle_key(t: Toggle) -> str {
         .Creatures => "creatures"
         .Color => "color"
         .Motion => "motion"
-        .Unread => "unread"
         .Title => "title"
         .Drip => "drip"
         .WinKey => "winkey"
@@ -152,7 +147,7 @@ fn toggle_key(t: Toggle) -> str {
 }
 
 fn all_sizes() -> Vec<Size> { [.Bar, .Spacing] }
-fn saved_toggles() -> Vec<Toggle> { [.Creatures, .Color, .Motion, .Unread, .Title, .Drip, .WinKey, .HideTaskbar, .Popups, .Quiet] }
+fn saved_toggles() -> Vec<Toggle> { [.Creatures, .Color, .Motion, .Title, .Drip, .WinKey, .HideTaskbar, .Popups, .Quiet] }
 
 /// One "name=value" line each.
 fn prefs_text(p: Prefs) -> str {
@@ -190,7 +185,6 @@ fn pref_rows() -> Vec<PrefRow> {
         .Switch { toggle: .Creatures, label: "Creatures instead of app icons", gap: true }
         .Switch { toggle: .Color, label: "Color creatures by kind", gap: false }
         .Switch { toggle: .Motion, label: "Blink and watch the mouse", gap: false }
-        .Switch { toggle: .Unread, label: "Stay awake for unread badges", gap: false }
         .Switch { toggle: .Title, label: "Show the window title", gap: true }
         .Switch { toggle: .Drip, label: "Drip blood from the mouse", gap: false }
         .Switch { toggle: .WinKey, label: "Windows key opens the prompt", gap: false }
@@ -275,8 +269,8 @@ fn draw_position(now: Edge, i: u64, mut v: ui.View<Msg>) {
 }
 
 fn draw_switch(s: State, t: Toggle, label: str, mut v: ui.View<Msg>) {
-    // These three only change creatures, and an upright bar is too narrow for a title.
-    let idle = (!s.prefs.creatures && (t is .Color | .Motion | .Unread)) || (upright(s.prefs.edge) && t is .Title)
+    // These two only change creatures, and an upright bar is too narrow for a title.
+    let idle = (!s.prefs.creatures && (t is .Color | .Motion)) || (upright(s.prefs.edge) && t is .Title)
     draw_check(label, if t == .Login { s.login } else { is_on(s.prefs, t) }, idle, toggle_key(t), mut v)
     if !idle { v.on_click(.Flip(t)) }
 }

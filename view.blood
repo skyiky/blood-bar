@@ -206,6 +206,9 @@ fn draw_marks(p: Prefs, on: bool, count: u64, dot: ui.StyleId, mut v: ui.View<Ms
     }
 }
 
+/// How much of a sleeping creature is there. Some are white when they're awake, so grey alone wouldn't tell.
+const ASLEEP: f32 = 0.3
+
 /// What's on an app's button. `loose` means that it's drawn away from the button, which it can't ask if the
 /// pointer is on it. While it's dragged it's lifted a little.
 fn draw_button(s: State, n: u64, i: u64, loose: bool, mut v: ui.View<Msg>) {
@@ -224,8 +227,9 @@ fn draw_button(s: State, n: u64, i: u64, loose: bool, mut v: ui.View<Msg>) {
     let (rest_top, rest_between, below) = app_gaps(s.prefs, s.screens[n])
     let lift = if held { std.f32.min(rest_top, std.f32.round(scaled(s.prefs, 3) * scale) / scale) } else { 0.0 }
     let (top, between) = (rest_top - lift, rest_between + lift)
+    let drawn = a.creature is .Some(_)
     let icon = v.style(ui.Style {
-        opacity: if on || lit || a.flash || (running && a.creature is .Some(_)) { 1.0 } else if running { 0.8 } else { 0.5 }
+        opacity: if on || lit || a.flash || (running && drawn) { 1.0 } else if running { 0.8 } else if drawn { ASLEEP } else { 0.5 }
         hover_opacity, inherit_hover: !loose
     })
     let dot = v.style(ui.Style { bg: .Some(if on || a.flash { ink() } else { quiet() }), corners: .Sharp })

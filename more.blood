@@ -77,7 +77,8 @@ fn drop_listed(mut s: State) { for i in 0..s.apps.len() { s.apps[i].listed = Loo
 
 fn listed_face(s: State, i: u64) -> Face {
     let on = s.active_app is .Some(k) && k == i
-    Face { mood: if on || s.apps[i].flash { .Awake } else { .Asleep }, active: on, grey: !s.prefs.color }
+    if !on && s.apps[i].tasks.is_empty() { return Face { grey: true } }
+    Face { mood: .Awake, active: on, grey: !s.prefs.color }
 }
 
 /// Draws and looks up the pictures of the list, a few at a time. Returns whether any changed.
@@ -177,7 +178,7 @@ fn draw_listed(s: State, i: u64, w: f32, mut v: ui.View<Msg>) {
     let rest: Option<ui.Color> = if a.flash { .Some(ui.Color.from_rgb(0x4a0f1a, 1.0)) } else { .None }
     let row = v.style(ui.Style { bg: rest, hover_bg: .Some(ui.Color.from_rgb(if a.flash { 0x5c1522 } else { 0x1c1c20 }, 1.0)), corners: .Sharp })
     let label = v.style(ui.Style { color: .Some(if on { white() } else if running { ui.Color.from_rgb(0xc8c8cc, 1.0) } else { quiet() }), hover_color: .Some(white()), inherit_hover: true, font: mono() })
-    let icon = v.style(ui.Style { opacity: if running { 1.0 } else { 0.5 }, hover_opacity: .Some(1.0), inherit_hover: true })
+    let icon = v.style(ui.Style { opacity: if running { 1.0 } else if a.creature is .Some(_) { ASLEEP } else { 0.5 }, hover_opacity: .Some(1.0), inherit_hover: true })
     let count = if a.tasks.len() > 1 { "${a.tasks.len()}" } else { "" }
     let taken = 56.0 + if a.listed.badge.is_none() { 0.0 } else { LAUNCH_ICON + 8.0 } + count.len().to_f32() * 8.0
     v.row_ix(i, ui.Box { h: .Fixed(ROW_H), align: .Center, gap: 8.0, pad: ui.Insets { left: 0.0, top: 0.0, right: 10.0, bottom: 0.0 }, style: row }) { mut v =>

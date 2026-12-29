@@ -40,6 +40,8 @@ fn play_step(mut s: State, mut r: ui.app.Runner<Pane, Msg>, line: str) -> bool n
         "on" => s.over = whole(rest).to_u64()
         // An open app, as in `app Microsoft.VisualStudioCode`.
         "app" => { s.apps.push(App { id: rest.clone(), exe: rest.clone(), name: rest.clone(), tasks: [Task { hwnd: 1, title: rest.clone() }] }); fit_looks(mut s) }
+        // One that's pinned and closed.
+        "closed" => { s.apps.push(App { id: rest.clone(), exe: rest.clone(), name: rest.clone(), pinned: true }); fit_looks(mut s) }
         // The number of the app in use, or `none`.
         "use" => s.active_app = if rest == "none" { .None } else { .Some(whole(rest).to_u64()) }
         "size" => { s.prefs = resized(s.prefs, .Bar, whole(rest)); r.invalidate_all() }

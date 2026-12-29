@@ -14,15 +14,15 @@ fn move_eyes(mut s: State, step: i64) needs { Win } {
 
 fn has_creature(s: State, app: Option<u64>) -> bool { app is .Some(i) && s.apps[i].creature is .Some(_) }
 
-/// How an app's creature should look now on a screen: awake while in use, pointed at or wanting attention.
+/// How an app's creature should look now on a screen. It sleeps and is grey while the app is closed. Only when it's in use, pointed
+/// at or wants attention does it watch the pointer, so the others are rarely drawn again.
 fn face_of(s: State, n: u64, i: u64) -> Face {
     let c = s.screens[n]
     let on = s.active_app is .Some(k) && k == i
     let held = held_app(s) is .Some(h) && h == i
     let pointed = held || (s.hover is .Some(h) && h == i && s.hover_at == n)
-    let calls = s.apps[i].flash || (s.prefs.unread && s.apps[i].badge_rev != 0)
     let grey = !s.prefs.color
-    if !on && !pointed && !calls { return Face { grey } }
+    if !on && !pointed && !s.apps[i].flash { return if s.apps[i].tasks.is_empty() { Face { grey: true } } else { Face { mood: .Awake, grey } } }
     let at = app_middle(s.prefs, c, i, s.apps[i].shift)
     let (x, y): (i32, i32) = if s.lively && s.prefs.motion { gaze(at.0, at.1, s.cursor.x.to_f32() / c.scale, s.cursor.y.to_f32() / c.scale) } else { (0, 0) }
     Face { mood: if on && s.blink_ticks > 0 { .Blink } else { .Awake }, active: on, grey, x, y }
@@ -72,7 +72,8 @@ fn refresh_launches(mut s: State, mut w: ui.Window) -> bool needs { Native, ui.W
     for k in 0..s.prompt.hits.len() {
         if fresh == LAUNCH_ICONS_AT_ONCE { break }
         let .App(i) = s.prompt.hits[k] else { continue }
-        if s.prefs.creatures && creature_of(s.prompt.apps[i].id, s.prompt.apps[i].exe) is .Some(c) {
+        if s.prefs.creatures {
+            let c = creature_of(s.prompt.apps[i].id, s.prompt.apps[i].exe)
             let want = Face { mood: if chosen is .Some(a) && a == i { .Awake } else { .Asleep }, grey: !s.prefs.color }
             if s.prompt.apps[i].face is .Some(f) && f == want { continue }
             s.prompt.apps[i].face = .Some(want)
@@ -96,14 +97,13 @@ fn refresh_launches(mut s: State, mut w: ui.Window) -> bool needs { Native, ui.W
 fn launch_px(s: State) -> u64 { (LAUNCH_ICON * s.screens[s.at].scale).to_u64() }
 fn most_px(s: State) -> u64 { let most: u64 = 0; for c in s.screens { most = std.num.max(most, (LAUNCH_ICON * c.scale).to_u64()) }; most }
 
-/// Looks up the icons that apps still need on a screen. Those with a creature don't, unless there's a custom
-/// icon for them.
+/// Looks up the icons that apps still need on a screen. While creatures are on, that's only custom ones.
 fn ask_icons(mut s: State, n: u64) needs { Native, std.sys.Fs } {
     for i in 0..s.apps.len() {
         if s.apps[i].looks[n].icon_tried || s.apps[i].name.is_empty() { continue }
         s.apps[i].looks[n].icon_tried = true
         s.apps[i].looks[n].face = .None
-        s.apps[i].creature = if !s.prefs.creatures || (std.sys.Fs.exists(own_icon(s, i)) ?? false) { .None } else { creature_of(s.apps[i].id, s.apps[i].exe) }
+        s.apps[i].creature = if !s.prefs.creatures || (std.sys.Fs.exists(own_icon(s, i)) ?? false) { .None } else { .Some(creature_of(s.apps[i].id, s.apps[i].exe)) }
         s.apps[i].looks[n].ticket = ask_icon(mut s, i, icon_px(s, n))
     }
 }

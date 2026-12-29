@@ -1,12 +1,12 @@
 /// The creatures that stand in for app icons. Each one is what an app is for, not which app it is.
-/// They sleep until you use them.
+/// They sleep while their app is closed.
 namespace bar
 
-@derive(Copy, Eq) enum Creature { Files, Browser, Code, Terminal, Notes, Chat, Mail, Sheet, Photos, Music, Agent, Settings, Video, Games, Slides, Planner, Calculator, Remote, Vault, Store }
+@derive(Copy, Eq) enum Creature { Files, Browser, Code, Terminal, Notes, Chat, Mail, Sheet, Photos, Music, Agent, Settings, Video, Games, Slides, Planner, Calculator, Remote, Vault, Store, Drop }
 
-/// All of them, in the order an app's hints are tried.
+/// All of them, in the order an app's hints are tried. The drop is for apps without any.
 fn creatures() -> Vec<Creature> {
-    [.Files, .Browser, .Agent, .Planner, .Remote, .Vault, .Store, .Calculator, .Games, .Video, .Code, .Terminal, .Slides, .Sheet, .Notes, .Chat, .Mail, .Photos, .Music, .Settings]
+    [.Files, .Browser, .Agent, .Planner, .Remote, .Vault, .Store, .Calculator, .Games, .Video, .Code, .Terminal, .Slides, .Sheet, .Notes, .Chat, .Mail, .Photos, .Music, .Settings, .Drop]
 }
 
 @derive(Copy, Eq) enum Mood { Asleep, Awake, Blink }
@@ -43,11 +43,12 @@ fn hints(c: Creature) -> Vec<str> {
         .Remote => ["remotedesktop", "\\mstsc.exe", "\\msrdc.exe", "windows365", "teamviewer", "anydesk", "rustdesk", "\\parsec", "\\vmconnect.exe", "vmware", "virtualbox", "remotehelp"]
         .Vault => ["1password", "bitwarden", "keepass", "lastpass", "dashlane", "proton pass", "protonvpn", "nordvpn", "sechealthui", "azurevpn", "globalprotect", "yubi"]
         .Store => ["windowsstore", "winstore", "companyportal"]
+        .Drop => []
     }
 }
 
-/// The creature for an app, or none if its purpose isn't known.
-fn creature_of(id: str, exe: str) -> Option<Creature> {
+/// The creature for an app, which is the drop if its purpose isn't known.
+fn creature_of(id: str, exe: str) -> Creature {
     // Only the last part of a path, because folder names say little about the app.
     let ids = id.split("\\")
     let files = exe.split("\\")
@@ -56,9 +57,9 @@ fn creature_of(id: str, exe: str) -> Option<Creature> {
     let site = text.contains("_crx_") || text.contains("_pwa_")
     for c in creatures() {
         if site && c == .Browser { continue }
-        for h in hints(c) { if text.contains(h) { return .Some(c) } }
+        for h in hints(c) { if text.contains(h) { return c } }
     }
-    .None
+    .Drop
 }
 
 /// Body and second tone. Apps of the same kind share a color.
@@ -69,7 +70,7 @@ fn colors(c: Creature) -> (u32, u32) {
         .Code | .Terminal | .Agent | .Remote => (0x8ee4d8, 0x00a89a)
         .Chat | .Mail => (0xd4c6ff, 0x957ed6)
         .Photos | .Music | .Video | .Games => (0xa9e1b4, 0x4ca563)
-        .Settings | .Calculator | .Vault => (0xececee, 0x85858c)
+        .Settings | .Calculator | .Vault | .Drop => (0xececee, 0x85858c)
     }
 }
 
@@ -173,6 +174,10 @@ fn shape(c: Creature) -> Vec<Part> {
             }
             parts
         }
+        .Drop => [
+            body("M13.5 1.5C16 6.5 22.7 11.5 22.7 17a9.2 9.2 0 0 1-18.4 0C4.3 11.5 11 6.5 13.5 1.5z")
+            Part { path: "M19.4 19.6a6.3 6.3 0 0 1-3.2 3", tone: .Second, line: 1.8 }
+        ]
     }
 }
 
@@ -198,6 +203,7 @@ fn eyes(c: Creature) -> Vec<Point> {
         .Remote => (7.5, 14.0, 14.5, 14.0)
         .Vault => (9.0, 16.5, 18.0, 16.5)
         .Store => (9.5, 18.5, 17.5, 18.5)
+        .Drop => (10.0, 15.5, 17.0, 15.5)
     }
     [Point { x: ax, y: ay }, Point { x: bx, y: by }]
 }

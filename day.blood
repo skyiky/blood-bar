@@ -197,11 +197,11 @@ fn open_day(mut s: State) needs { Native } {
     s.day.top = 0
 }
 
-/// An app's creature, or its own icon in grey.
+/// An app's creature, or its own icon in grey if creatures are off.
 fn app_picture(s: State, app: str, size: u64) -> Option<Vec<u8>> needs { Native } {
     let exe = ""
     for a in s.prompt.apps { if a.id == app { exe = a.exe.clone() } }
-    if s.prefs.creatures && creature_of(app, exe) is .Some(c) { return .Some(draw_creature(c, Face { mood: .Awake, grey: !s.prefs.color }, size)) }
+    if s.prefs.creatures { return .Some(draw_creature(creature_of(app, exe), Face { mood: .Awake, grey: !s.prefs.color }, size)) }
     let px = std.Vec.filled<u8>(size * size * 4, 0)
     if Native.apps_icon(std.bytes.of_str(app), size.to_u32(), mut px) == 0 { return .None }
     grey(mut px)

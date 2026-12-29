@@ -130,36 +130,37 @@ test "tray tooltips fit on one line" {
 }
 
 test "apps get the creature for what they do" {
-    assert creature_of("Chrome", "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe") == .Some(.Browser)
-    assert creature_of("MSEdge", "C:\\Edge\\msedge.exe") == .Some(.Browser)
-    assert creature_of("Microsoft.Windows.Explorer", "") == .Some(.Files)
-    assert creature_of("ai.opencode.desktop", "C:\\OpenCode\\OpenCode.exe") == .Some(.Agent)
-    assert creature_of("Microsoft.VisualStudioCode", "C:\\Code.exe") == .Some(.Code)
-    assert creature_of("Microsoft.OutlookForWindows_8wekyb3d8bbwe!Microsoft.OutlookforWindows", "") == .Some(.Mail)
-    assert creature_of("MSTeams_8wekyb3d8bbwe!MSTeams", "") == .Some(.Chat)
-    assert creature_of("VideoLAN.VLC", "C:\\VLC\\vlc.exe") == .Some(.Video)
-    assert creature_of("Valve.Steam.Client", "C:\\Steam\\steamwebhelper.exe") == .Some(.Games)
-    assert creature_of("Microsoft.Office.POWERPNT.EXE.15", "C:\\Office\\POWERPNT.EXE") == .Some(.Slides)
-    assert creature_of("Microsoft.Todos_8wekyb3d8bbwe!App", "") == .Some(.Planner)
-    assert creature_of("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App", "") == .Some(.Calculator)
-    assert creature_of("Microsoft.Windows.RemoteDesktop", "C:\\Windows\\System32\\mstsc.exe") == .Some(.Remote)
-    assert creature_of("Microsoft.SecHealthUI_8wekyb3d8bbwe!SecHealthUI", "") == .Some(.Vault)
-    assert creature_of("Microsoft.WindowsStore_8wekyb3d8bbwe!App", "") == .Some(.Store)
+    assert creature_of("Chrome", "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe") == .Browser
+    assert creature_of("MSEdge", "C:\\Edge\\msedge.exe") == .Browser
+    assert creature_of("Microsoft.Windows.Explorer", "") == .Files
+    assert creature_of("ai.opencode.desktop", "C:\\OpenCode\\OpenCode.exe") == .Agent
+    assert creature_of("Microsoft.VisualStudioCode", "C:\\Code.exe") == .Code
+    assert creature_of("Microsoft.OutlookForWindows_8wekyb3d8bbwe!Microsoft.OutlookforWindows", "") == .Mail
+    assert creature_of("MSTeams_8wekyb3d8bbwe!MSTeams", "") == .Chat
+    assert creature_of("VideoLAN.VLC", "C:\\VLC\\vlc.exe") == .Video
+    assert creature_of("Valve.Steam.Client", "C:\\Steam\\steamwebhelper.exe") == .Games
+    assert creature_of("Microsoft.Office.POWERPNT.EXE.15", "C:\\Office\\POWERPNT.EXE") == .Slides
+    assert creature_of("Microsoft.Todos_8wekyb3d8bbwe!App", "") == .Planner
+    assert creature_of("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App", "") == .Calculator
+    assert creature_of("Microsoft.Windows.RemoteDesktop", "C:\\Windows\\System32\\mstsc.exe") == .Remote
+    assert creature_of("Microsoft.SecHealthUI_8wekyb3d8bbwe!SecHealthUI", "") == .Vault
+    assert creature_of("Microsoft.WindowsStore_8wekyb3d8bbwe!App", "") == .Store
 }
 
 test "apps with names alike still get their own creature" {
-    assert creature_of("Microsoft.OneDrive.Photos_8wekyb3d8bbwe!OneDrive.App", "") == .Some(.Photos)
-    assert creature_of("Microsoft.SkyDrive.Desktop", "C:\\OneDrive\\OneDrive.exe") == .Some(.Files)
-    assert creature_of("notion.calendar", "C:\\Notion Calendar.exe") == .Some(.Planner)
-    assert creature_of("notion.id", "C:\\Notion.exe") == .Some(.Notes)
-    assert creature_of("Microsoft.MicrosoftOfficeHub_8wekyb3d8bbwe!Microsoft.MicrosoftOfficeHub", "") == .Some(.Agent)
+    assert creature_of("Microsoft.OneDrive.Photos_8wekyb3d8bbwe!OneDrive.App", "") == .Photos
+    assert creature_of("Microsoft.SkyDrive.Desktop", "C:\\OneDrive\\OneDrive.exe") == .Files
+    assert creature_of("notion.calendar", "C:\\Notion Calendar.exe") == .Planner
+    assert creature_of("notion.id", "C:\\Notion.exe") == .Notes
+    assert creature_of("Microsoft.MicrosoftOfficeHub_8wekyb3d8bbwe!Microsoft.MicrosoftOfficeHub", "") == .Agent
     // This ID has "webex" in it, but it isn't Webex.
-    assert creature_of("MicrosoftWindows.Client.CBS_cw5n1h2txyewy!WebExperienceHost", "") is .None
+    assert creature_of("MicrosoftWindows.Client.CBS_cw5n1h2txyewy!WebExperienceHost", "") == .Drop
 }
 
 test "folder names and installed sites don't decide the creature" {
-    assert creature_of("D:\\slack\\tool.exe", "D:\\slack\\tool.exe") is .None
-    assert creature_of("Chrome._crx_abc", "C:\\chrome.exe") is .None
+    assert creature_of("D:\\slack\\tool.exe", "D:\\slack\\tool.exe") == .Drop
+    assert creature_of("Chrome._crx_abc", "C:\\chrome.exe") == .Drop
+    assert creature_of("", "") == .Drop
 }
 
 fn solid(px: Vec<u8>) -> u64 {
@@ -180,9 +181,9 @@ test "shapes fill exactly, and holes cut through" {
 }
 
 test "every creature is drawn, and waking changes its face but not its size" {
-    assert creatures().len() == 20
+    assert creatures().len() == 21
     for c in creatures() {
-        assert !hints(c).is_empty()
+        assert hints(c).is_empty() == (c == .Drop)
         let asleep = draw_creature(c, Face {}, 27)
         let awake = draw_creature(c, Face { mood: .Awake }, 27)
         assert solid(asleep) > 150 && solid(awake) > 150
@@ -192,13 +193,13 @@ test "every creature is drawn, and waking changes its face but not its size" {
     }
 }
 
-test "only the app in use, pointed at or wanting attention is awake" {
+test "a closed app wakes when it's pointed at, and only the one in use blinks" {
     let s = State { apps: [pin("a"), pin("b"), pin("c"), pin("d")], active_app: .Some(0), hover: .Some(1), lively: false }
     s.apps[2].flash = true
     assert face_of(s, 0, 0) == Face { mood: .Awake, active: true }
     assert face_of(s, 0, 1) == Face { mood: .Awake }
     assert face_of(s, 0, 2) == Face { mood: .Awake }
-    assert face_of(s, 0, 3) == Face {}
+    assert face_of(s, 0, 3) == Face { grey: true }
     s.blink_ticks = 1
     assert face_of(s, 0, 0).mood == .Blink && face_of(s, 0, 1).mood == .Awake
 }
@@ -212,7 +213,7 @@ test "eyes follow the pointer" {
 }
 
 test "preferences survive saving, and bad values are ignored" {
-    let p = Prefs { height: 40, spacing: 12, color: false, unread: true, title: true, edge: .Left }
+    let p = Prefs { height: 40, spacing: 12, color: false, title: true, edge: .Left }
     assert parse_prefs(prefs_text(p)) == p
     assert parse_prefs("") == Prefs {}
     assert parse_prefs("height=abc\nnonsense\ntitle=shown\ntray=off\ncolor=maybe\nicon=40\nedge=middle\n") == Prefs {}
@@ -246,12 +247,21 @@ test "sliders reach both ends and every value is where it was left" {
         }
     }
 }
-test "unread badges only keep a creature awake if you ask for it" {
-    let s = State { apps: [pin("a")], lively: false }
-    s.apps[0].badge_rev = 3
-    assert face_of(s, 0, 0).mood == .Asleep
-    s.prefs = Prefs { unread: true, color: false }
-    assert face_of(s, 0, 0) == Face { mood: .Awake, grey: true }
+test "only closed apps sleep and are grey, and open ones look straight ahead until they're used" {
+    let s = State { apps: [pin("a"), pin("b")], cursor: Cursor { x: 900, y: 800 } }
+    // Minimized windows count too, because they're still in the list.
+    s.apps[0].tasks = [Task { hwnd: 1, title: "" }]
+    s.lively = true
+    assert face_of(s, 0, 0) == Face { mood: .Awake } && face_of(s, 0, 1) == Face { grey: true }
+    assert listed_face(s, 0) == Face { mood: .Awake } && listed_face(s, 1) == Face { grey: true }
+    s.active_app = .Some(0)
+    let used = face_of(s, 0, 0)
+    assert used.active && used.mood == .Awake && (used.x, used.y) != (0, 0)
+    // The last window closed.
+    s.active_app = .None
+    s.apps[0].tasks = []
+    s.prefs.color = false
+    assert face_of(s, 0, 0) == Face { grey: true } && listed_face(s, 0) == Face { grey: true }
 }
 
 fn sample_prompt() -> Prompt {

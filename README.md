@@ -2,7 +2,7 @@
 
 A flat Windows taskbar for any edge of the screen, written in [Blood](https://github.com/anomalyco/blood), where each app is a small creature. The lamp in the middle opens apps and asks [OpenCode](https://opencode.ai). The Windows taskbar is hidden while the bar runs.
 
-<img src="docs/bar.png" width="700" alt="The left end of the bar: sixteen creatures in a row, all asleep except the crimson one in use">
+<img src="docs/bar.png" width="700" alt="The left end of the bar: sixteen creatures in a row. Those of open apps are awake, the one in use is crimson, and those of closed apps sleep and are dark grey">
 
 There's no download, so you [build it yourself](#build-and-run). It's a personal project, only tried on Windows 11.
 
@@ -23,7 +23,7 @@ There's no download, so you [build it yourself](#build-and-run). It's a personal
 | Click an empty part | Spatter some blood |
 | Right-click an empty part | Bar menu: preferences, custom icons, quit |
 
-Creatures sleep until you use them. The one in use is crimson, blinks and watches the pointer. Others wake when you point at them or when they want attention, and closed apps are dimmed. With animation effects off in Windows, they still sleep and wake but don't move.
+Creatures sleep while their app is closed, and are dark grey. They're awake while it has a window, even a minimized one. The one in use is crimson, blinks and watches the pointer. Others only watch it when you point at them or when they want attention. With animation effects off in Windows, they still sleep and wake but don't move.
 
 A crimson mark is the active app. A dark red button wants attention. A button that fills from the left shows progress, in crimson if it failed. Badges sit on the icon's corner, even if they're turned off in Windows. The bar hides while a fullscreen app covers its screen.
 
@@ -128,7 +128,7 @@ Badges that Store apps send through Windows notifications don't reach the bar, a
 
 ## Creatures and custom icons
 
-A creature stands for what an app does, so every browser looks the same. There are twenty: files, browser, store, code, terminal, agent, remote, notes, sheet, slides, planner, chat, mail, photos, music, video, games, calculator, vault and settings. Apps of the same kind share a color. To give another app a creature, add part of its ID or program name to `hints` in `creatures.blood`. Apps without one show their own icon in grey.
+A creature stands for what an app does, so every browser looks the same. There are twenty-one: files, browser, store, code, terminal, agent, remote, notes, sheet, slides, planner, chat, mail, photos, music, video, games, calculator, vault, settings and a drop of blood for every app the bar doesn't know. Apps of the same kind share a color. To give another app a creature, add part of its ID or program name to `hints` in `creatures.blood`. With creatures turned off in Preferences, apps show their own icons in grey.
 
 To use your own icon for any app, put a PNG named after the app, such as `Google Chrome.png`, in `%LOCALAPPDATA%\BloodBar\icons`, then choose **Reload icons**. It's converted to grey too. Pins are in `%LOCALAPPDATA%\BloodBar\pins.txt`, copied from the Windows taskbar on the first run.
 
